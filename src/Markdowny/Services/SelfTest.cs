@@ -62,6 +62,7 @@ public static class SelfTest
             var pairs = string.Join(" ", (editor.SyntaxHighlighting?.AutoPairingPair ?? []).Select(p => $"{p.Value}{p.Pair}"));
             Check("selection wrapping pairs configured", pairs.Contains("**") && pairs.Contains("[]"), pairs);
             Check("new document uses LF", view.LineEnding == Core.Documents.LineEndingKind.LF);
+            Check("first untitled tab is named Untitled", view.DisplayName == "Untitled", view.DisplayName);
 
             editor.LoadText("hello world\nsecond");
             editor.LineEnding = LineEnding.LF;
@@ -157,6 +158,21 @@ public static class SelfTest
                     Check("closing a tab releases it", closed && !window.Documents.Contains(other));
                 }
             }
+
+            // Ctrl+click on links in the editor (the click itself places the caret; this starts from there).
+            var linkLine = Enumerable.Range(0, previewDoc.TextEditor.NumberOfLines).First(i => previewDoc.TextEditor.GetLineText(i).StartsWith("[other]"));
+            Check("editor finds the link under the caret", previewDoc.OpenLinkAt(new TextPos(linkLine, 3)) == "other.md");
+            var linkOpened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
+            Check("editor link to a .md file opens it in a tab", linkOpened);
+            if (linkOpened) await window.CloseDocumentAsync(window.Documents.First(d => d.DisplayName == "other.md"));
+            var jumpView = window.NewDocument();
+            jumpView.TextEditor.LoadText("# Top\n\n[down](#second-part)\n\n## Second part\n");
+            jumpView.OpenLinkAt(new TextPos(2, 2));
+            Check("editor #heading link moves to the heading", jumpView.Caret.Line == 4, jumpView.Caret.ToString());
+            // Closed right away, before the tab is shown: this used to crash the app.
+            await window.CloseDocumentAsync(jumpView);
+            await Task.Delay(500);
+            Check("tab closed right after opening is released", !window.Documents.Contains(jumpView));
 
             // 4. Dirty tracking and settings persistence.
             previewDoc.TextEditor.AddLine(0, "changed");

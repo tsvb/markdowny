@@ -9,6 +9,15 @@ rendered preview are there when you want them.
 
 > markdowny is an independent project and is not affiliated with MarkEdit.
 
+![markdowny with the outline, editor, and preview in the light theme](docs/images/screenshot-light.png)
+
+<details>
+<summary>Dark theme</summary>
+
+![markdowny in the dark theme](docs/images/screenshot-dark.png)
+
+</details>
+
 ## Features
 
 - **Markdown editing**: highlighting that dims Markdown syntax and understands code blocks, tables,
@@ -55,6 +64,7 @@ Windows 10 PCs; if it's missing, the editor still works and the preview shows a 
 | Outline, preview, word wrap | Ctrl+Shift+O, Ctrl+Shift+P, Alt+Z |
 | Zoom in, out, reset | Ctrl+=, Ctrl+-, Ctrl+0 |
 | Settings | Ctrl+, |
+| Open the link under the pointer | Ctrl+click |
 
 ## Build from source
 

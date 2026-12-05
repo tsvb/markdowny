@@ -22,7 +22,6 @@ public sealed partial class MainWindow : Window
 {
     private readonly AppSettings _settings;
     private bool _closeConfirmed;
-    private int _untitledCount;
 
     public MainWindow(AppSettings settings)
     {
@@ -52,8 +51,7 @@ public sealed partial class MainWindow : Window
 
     public DocumentView NewDocument()
     {
-        _untitledCount++;
-        var view = new DocumentView(_settings, _untitledCount == 1 ? "Untitled" : $"Untitled {_untitledCount}");
+        var view = new DocumentView(_settings, NextUntitledName());
         var tab = new TabViewItem
         {
             Content = view,
@@ -82,6 +80,16 @@ public sealed partial class MainWindow : Window
     {
         foreach (var path in paths) await OpenFileAsync(path);
         if (Tabs.TabItems.Count == 0) NewDocument();
+    }
+
+    /// <summary>"Untitled", then "Untitled 2", and so on: the first name no open untitled tab uses.</summary>
+    private string NextUntitledName()
+    {
+        var used = Documents.Where(d => d.FilePath is null).Select(d => d.UntitledName).ToHashSet();
+        if (!used.Contains("Untitled")) return "Untitled";
+        var n = 2;
+        while (used.Contains($"Untitled {n}")) n++;
+        return $"Untitled {n}";
     }
 
     public async Task<DocumentView?> OpenFileAsync(string path)

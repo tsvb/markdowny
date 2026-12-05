@@ -68,6 +68,8 @@ public sealed partial class DocumentView : UserControl
         Editor.SelectionChanged += (_, _) => OnSelectionChanged();
         _preview.LocalLinkClicked += (_, path) => LocalLinkClicked?.Invoke(this, path);
         Editor.PreviewKeyDown += Editor_PreviewKeyDown;
+        // The editor handles clicks itself (placing the caret), so listen for handled releases too.
+        Editor.AddHandler(PointerReleasedEvent, new PointerEventHandler(Editor_PointerReleased), handledEventsToo: true);
 
         _analysisTimer.Tick += (_, _) => { _analysisTimer.Stop(); Analyze(); };
         _autoSaveTimer.Tick += (_, _) => { _autoSaveTimer.Stop(); AutoSaveRequested?.Invoke(this, EventArgs.Empty); };
@@ -222,11 +224,9 @@ public sealed partial class DocumentView : UserControl
             Editor.Unload();
             PreviewView.Close();
         }
-        if (!IsLoaded)
-        {
-            Release();
-            return;
-        }
+        // A view closed before it was ever shown has no drawing resources or WebView2 yet, and
+        // releasing its controls then crashes the app (a tab closed right after it was opened).
+        if (!IsLoaded) return;
         Unloaded += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Release);
     }
 
@@ -423,6 +423,57 @@ public sealed partial class DocumentView : UserControl
     {
         if (e.ClickedItem is not OutlineRow row) return;
         GoToLine(row.Line);
+    }
+
+    // ---------- Links ----------
+
+    /// <summary>Ctrl+click opens the link under the pointer; the click has already moved the caret there.</summary>
+    private void Editor_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) || !string.IsNullOrEmpty(Editor.SelectedText)) return;
+        if (OpenLinkAt(Caret) is not null) e.Handled = true;
+    }
+
+    /// <summary>Opens the link at <paramref name="position"/>, if there is one, and returns its target.</summary>
+    public string? OpenLinkAt(TextPos position)
+    {
+        if (position.Line < 0 || position.Line >= Editor.NumberOfLines) return null;
+        var target = MarkdownLinks.FindAt(Editor.GetLineText(position.Line), position.Col);
+        if (target is null) return null;
+
+        if (target.StartsWith('#'))
+        {
+            // A heading in this document.
+            var id = Uri.UnescapeDataString(target[1..]);
+            var heading = MarkdownRenderer.BuildOutline(Editor.GetText()).FirstOrDefault(h => h.Id == id);
+            if (heading is not null) GoToLine(heading.Line);
+        }
+        else if (Uri.TryCreate(target, UriKind.Absolute, out var uri) && !uri.IsFile)
+        {
+            if (uri.Scheme is "http" or "https" or "mailto") _ = Launcher.LaunchUriAsync(uri);
+        }
+        else if (LocalPathFor(target, uri) is { } path)
+        {
+            // Markdown files open in a tab; other files are shown in File Explorer, never run.
+            LocalLinkClicked?.Invoke(this, path);
+        }
+        return target;
+    }
+
+    /// <summary>A file link as a full path: relative links resolve against this document's folder.</summary>
+    private string? LocalPathFor(string target, Uri? absolute)
+    {
+        try
+        {
+            if (absolute is { IsFile: true }) return absolute.LocalPath;
+            var relative = Uri.UnescapeDataString(target.Split('#', '?')[0]).Replace('/', Path.DirectorySeparatorChar);
+            if (relative.Length == 0 || FilePath is null) return null;
+            return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(FilePath)!, relative));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
     }
 
     public void GoToLine(int line)
