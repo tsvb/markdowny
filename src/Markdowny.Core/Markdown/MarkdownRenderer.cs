@@ -36,8 +36,9 @@ public static class MarkdownRenderer
     }
 
     /// <summary>
-    /// Builds a complete HTML page. Scripts are blocked by a Content-Security-Policy; images may
-    /// load from <paramref name="baseHref"/> (the document's folder) and from https.
+    /// Builds a complete HTML page. Unless <paramref name="forExport"/> is set, a
+    /// Content-Security-Policy blocks scripts and allows images only from https (which includes
+    /// <paramref name="baseHref"/>, the document's folder), http, and data: URLs.
     /// </summary>
     public static string BuildPage(string bodyHtml, string title, string css, string? baseHref = null, bool forExport = false)
     {

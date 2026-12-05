@@ -41,8 +41,8 @@ public class TextFileCodecTests
         {
             var original = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("# Tïtle\r\n\r\n- item\r\n")).ToArray();
             await File.WriteAllBytesAsync(path, original);
-            var (text, format) = await DocumentFile.ReadAsync(path);
-            await DocumentFile.WriteAsync(path, text, format);
+            var (text, format) = TextFileCodec.Decode(await File.ReadAllBytesAsync(path));
+            await File.WriteAllBytesAsync(path, TextFileCodec.Encode(text, format));
             Assert.Equal(original, await File.ReadAllBytesAsync(path));
         }
         finally

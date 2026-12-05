@@ -85,4 +85,17 @@ public sealed record LineEdit(
 
     internal static LineEdit ReplaceLines(int first, int last, IReadOnlyList<string> newLines, TextPos selStart, TextPos selEnd) =>
         new(first, last - first + 1, newLines, selStart, selEnd);
+
+    /// <summary>
+    /// Moves <paramref name="pos"/> by the column change of its line, where <paramref name="deltas"/>[i]
+    /// is the change in length of line <paramref name="first"/> + i. Positions outside those lines don't move.
+    /// </summary>
+    internal static TextPos ShiftCol(TextPos pos, int first, int[] deltas, bool keepLineStart = false)
+    {
+        var i = pos.Line - first;
+        if (i < 0 || i >= deltas.Length) return pos;
+        // A selection that starts at the beginning of a line keeps including the whole line.
+        if (keepLineStart && pos.Col == 0) return pos;
+        return pos with { Col = Math.Max(0, pos.Col + deltas[i]) };
+    }
 }

@@ -108,7 +108,7 @@ public static class MarkdownFormatter
         }
 
         return LineEdit.ReplaceLines(first, last, newLines,
-            ShiftCol(state.SelectionStart, first, deltas, state.HasSelection), ShiftCol(state.SelectionEnd, first, deltas));
+            LineEdit.ShiftCol(state.SelectionStart, first, deltas, state.HasSelection), LineEdit.ShiftCol(state.SelectionEnd, first, deltas));
     }
 
     /// <summary>Toggles a quote or list marker on the selected lines (numbered lists are renumbered).</summary>
@@ -163,7 +163,7 @@ public static class MarkdownFormatter
         }
 
         return LineEdit.ReplaceLines(first, last, newLines,
-            ShiftCol(state.SelectionStart, first, deltas, state.HasSelection), ShiftCol(state.SelectionEnd, first, deltas));
+            LineEdit.ShiftCol(state.SelectionStart, first, deltas, state.HasSelection), LineEdit.ShiftCol(state.SelectionEnd, first, deltas));
     }
 
     /// <summary>
@@ -334,13 +334,4 @@ public static class MarkdownFormatter
             || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase));
-
-    private static TextPos ShiftCol(TextPos pos, int first, int[] deltas, bool keepLineStart = false)
-    {
-        var i = pos.Line - first;
-        if (i < 0 || i >= deltas.Length) return pos;
-        // A selection that starts at the beginning of a line keeps including the whole line.
-        if (keepLineStart && pos.Col == 0) return pos;
-        return pos with { Col = Math.Max(0, pos.Col + deltas[i]) };
-    }
 }

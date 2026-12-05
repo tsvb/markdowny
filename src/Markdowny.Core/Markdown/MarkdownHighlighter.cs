@@ -469,14 +469,10 @@ public static partial class MarkdownHighlighter
         }
 
         // 4. Bare URLs.
-        foreach (var match in BareUrlRegex().EnumerateMatches(line.AsSpan(start, end - start)))
+        foreach (var match in MarkdownLinks.BareUrlRegex().EnumerateMatches(line.AsSpan(start, end - start)))
         {
             var index = start + match.Index;
-            var length = match.Length;
-            while (length > 0 && line[index + length - 1] is '.' or ',' or ':' or ';' or '!' or '?' or '\'' or '"' or ')' or '*' or '_' or '~')
-            {
-                length--;
-            }
+            var length = MarkdownLinks.TrimmedUrlLength(line.AsSpan(index, match.Length));
             if (length == 0 || b.AnyClaimed(index, length)) continue;
             b.Set(index, length, MarkdownTokenKind.Link, MarkdownTextStyle.Underline);
             b.Claim(index, length);
@@ -663,9 +659,6 @@ public static partial class MarkdownHighlighter
 
     [GeneratedRegex(@"^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>$")]
     private static partial Regex AutolinkRegex();
-
-    [GeneratedRegex(@"(?<![\w/@.])(?:https?://|www\.)[^\s<>]+", RegexOptions.IgnoreCase)]
-    private static partial Regex BareUrlRegex();
 
     [GeneratedRegex(@"\*\*\*(?!\s)(.+?)(?<!\s)\*\*\*")]
     private static partial Regex TripleStarRegex();

@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly AppSettings _settings;
     private bool _closeConfirmed;
+    private bool _closePending;
 
     public MainWindow(AppSettings settings)
     {
@@ -254,7 +255,11 @@ public sealed partial class MainWindow : Window
         var stats = view.Stats;
         var minutes = stats.ReadingMinutes == 0 ? string.Empty : $" · {stats.ReadingMinutes} min read";
         StatsText.Text = $"{stats.Words:N0} words · {stats.Characters:N0} characters{minutes}";
-        LineEndingButton.Content = view.LineEnding.ToString();
+        var mixed = view.Format.HadMixedLineEndings;
+        LineEndingButton.Content = mixed ? $"{view.LineEnding} (mixed)" : view.LineEnding.ToString();
+        ToolTipService.SetToolTip(LineEndingButton, mixed
+            ? $"This file has mixed line endings. Saving it will use {view.LineEnding} on every line."
+            : "Line endings");
         EncodingText.Text = view.Format.EncodingName;
     }
 
@@ -276,9 +281,27 @@ public sealed partial class MainWindow : Window
     {
         if (_closeConfirmed) return;
         args.Cancel = true;
-        foreach (var view in Documents.Where(d => d.IsDirty).ToList())
+        await CloseWindowAsync();
+    }
+
+    /// <summary>
+    /// Closes the window after asking about unsaved changes. The title bar, Alt+F4, and File > Exit
+    /// all come here; a request made while a save prompt is already open is ignored.
+    /// </summary>
+    private async Task CloseWindowAsync()
+    {
+        if (_closeConfirmed || _closePending) return;
+        _closePending = true;
+        try
         {
-            if (!await ConfirmSaveAsync(view)) return;
+            foreach (var view in Documents.Where(d => d.IsDirty).ToList())
+            {
+                if (!await ConfirmSaveAsync(view)) return;
+            }
+        }
+        finally
+        {
+            _closePending = false;
         }
 
         _closeConfirmed = true;
@@ -450,7 +473,7 @@ public sealed partial class MainWindow : Window
         if (Tabs.SelectedItem is TabViewItem tab) await CloseTabAsync(tab);
     }
 
-    private void Exit_Click(object sender, RoutedEventArgs e) => Close();
+    private async void Exit_Click(object sender, RoutedEventArgs e) => await CloseWindowAsync();
 
     private void RebuildRecentMenu()
     {

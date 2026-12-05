@@ -52,6 +52,17 @@ public static class SelfTest
             var lfSaved = await File.ReadAllBytesAsync(lfPath);
             Check("LF file without final newline saves unchanged", lfSaved.SequenceEqual(lfBytes), Encoding.UTF8.GetString(lfSaved).Replace("\n", "\\n"));
 
+            var mixedPath = Path.Combine(folder, "mixed.md");
+            await File.WriteAllBytesAsync(mixedPath, Encoding.UTF8.GetBytes("one\r\ntwo\nthree\r\n"));
+            var mixedDoc = await window.OpenFileAsync(mixedPath);
+            Check("mixed line endings detected (most common wins)", mixedDoc!.Format.HadMixedLineEndings && mixedDoc.LineEnding == Core.Documents.LineEndingKind.CRLF, $"{mixedDoc.LineEnding}");
+            // The editor keeps one line ending, so saving converts the file; the status bar says so.
+            await window.SaveAsync(mixedDoc);
+            var mixedSaved = Encoding.UTF8.GetString(await File.ReadAllBytesAsync(mixedPath));
+            Check("mixed line endings save as the most common one", mixedSaved == "one\r\ntwo\r\nthree\r\n", Escape(mixedSaved));
+            Check("saving clears the mixed line endings flag", !mixedDoc.Format.HadMixedLineEndings);
+            await window.CloseDocumentAsync(mixedDoc);
+
             // 2. Editing commands through the adapter.
             var view = window.NewDocument();
             await Task.Delay(300);

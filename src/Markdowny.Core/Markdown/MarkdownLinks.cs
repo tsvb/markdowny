@@ -22,13 +22,28 @@ public static partial class MarkdownLinks
         }
         foreach (Match match in BareUrlRegex().Matches(line))
         {
-            var url = match.Value.TrimEnd('.', ',', ':', ';', '!', '?', '\'', '"', ')', '*', '_', '~');
-            if (column >= match.Index && column <= match.Index + url.Length)
+            var length = TrimmedUrlLength(match.ValueSpan);
+            if (column >= match.Index && column <= match.Index + length)
             {
+                var url = match.Value[..length];
                 return url.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + url : url;
             }
         }
         return null;
+    }
+
+    /// <summary>
+    /// The length of a bare URL match without trailing punctuation that usually ends the sentence
+    /// or closes surrounding Markdown ("see https://example.com." or "**https://example.com**").
+    /// </summary>
+    internal static int TrimmedUrlLength(ReadOnlySpan<char> url)
+    {
+        var length = url.Length;
+        while (length > 0 && url[length - 1] is '.' or ',' or ':' or ';' or '!' or '?' or '\'' or '"' or ')' or '*' or '_' or '~')
+        {
+            length--;
+        }
+        return length;
     }
 
     private static bool Covers(Match match, int column) => column >= match.Index && column <= match.Index + match.Length;
@@ -40,6 +55,7 @@ public static partial class MarkdownLinks
     [GeneratedRegex(@"<(?<target>[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>")]
     private static partial Regex AutolinkRegex();
 
+    /// <summary>A bare http(s) or www. URL; shared with the editor highlighter.</summary>
     [GeneratedRegex(@"(?<![\w/@.])(?:https?://|www\.)[^\s<>]+", RegexOptions.IgnoreCase)]
-    private static partial Regex BareUrlRegex();
+    internal static partial Regex BareUrlRegex();
 }

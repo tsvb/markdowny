@@ -26,7 +26,8 @@ rendered preview are there when you want them.
 - **Tabs**, recent files, drag and drop, and opening files from the command line.
 - **Keeps your files as they were**: encoding, byte order mark, and line endings (LF or CRLF)
   are detected on open and written back unchanged. New files are UTF-8 with LF endings; switch
-  endings from the status bar.
+  endings from the status bar. A file that mixes line endings is marked "mixed" there and is saved
+  with its most common one.
 - **Find and replace** with match case and whole word.
 - **Outline** of the document's headings; click a heading to jump to it.
 - **Preview** (optional) rendered with GitHub-flavored Markdown: tables, task lists, footnotes,

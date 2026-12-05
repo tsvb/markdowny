@@ -77,18 +77,9 @@ public static class ListContinuation
             newLines.Add(newIndent + line[p.Indent.Length..]);
         }
 
-        var start = Shift(state.SelectionStart, first, deltas, state.HasSelection);
-        var end = Shift(state.SelectionEnd, first, deltas);
+        var start = LineEdit.ShiftCol(state.SelectionStart, first, deltas, state.HasSelection);
+        var end = LineEdit.ShiftCol(state.SelectionEnd, first, deltas);
         return LineEdit.ReplaceLines(first, last, newLines, start, end);
-    }
-
-    private static TextPos Shift(TextPos pos, int first, int[] deltas, bool keepLineStart = false)
-    {
-        var i = pos.Line - first;
-        if (i < 0 || i >= deltas.Length) return pos;
-        // A selection that starts at the beginning of a line keeps including the whole line.
-        if (keepLineStart && pos.Col == 0) return pos;
-        return pos with { Col = Math.Max(0, pos.Col + deltas[i]) };
     }
 
     /// <summary>Nested items must be indented to the parent's content: 2 for "- ", 3 for "1. ".</summary>
