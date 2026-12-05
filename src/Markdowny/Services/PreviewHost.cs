@@ -107,10 +107,10 @@ public sealed class PreviewHost(WebView2 webView)
     /// <summary>Relative image paths and links resolve against the document's folder.</summary>
     public void SetDocumentPath(string? filePath) => _documentPath = filePath;
 
-    public async Task RenderAsync(string markdown)
+    /// <summary>Shows rendered Markdown (<see cref="MarkdownRenderer.Render"/>'s HTML body).</summary>
+    public async Task RenderAsync(string html)
     {
         await EnsureInitializedAsync();
-        var html = MarkdownRenderer.ToHtml(markdown);
         var baseHref = BaseHrefFor(_documentPath is null ? null : Path.GetDirectoryName(_documentPath));
         if (html == _lastHtml && baseHref == _lastBase) return;
         _lastHtml = html;

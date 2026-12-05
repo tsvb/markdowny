@@ -10,6 +10,9 @@ namespace Markdowny.Core.Markdown;
 /// <summary>A heading in the document outline. <see cref="Line"/> is zero-based.</summary>
 public sealed record OutlineItem(int Level, string Title, int Line, string? Id);
 
+/// <summary>A document's HTML body and outline, from a single parse.</summary>
+public sealed record RenderedMarkdown(string Html, IReadOnlyList<OutlineItem> Outline);
+
 /// <summary>Markdig-based rendering, outline extraction, and HTML page building.</summary>
 public static class MarkdownRenderer
 {
@@ -21,9 +24,22 @@ public static class MarkdownRenderer
 
     public static string ToHtml(string markdown) => Markdig.Markdown.ToHtml(markdown, Pipeline);
 
-    public static IReadOnlyList<OutlineItem> BuildOutline(string markdown)
+    public static IReadOnlyList<OutlineItem> BuildOutline(string markdown) =>
+        BuildOutline(Markdig.Markdown.Parse(markdown, Pipeline));
+
+    /// <summary>
+    /// Renders the HTML body and builds the outline from one parse, about half the work of
+    /// calling <see cref="ToHtml"/> and <see cref="BuildOutline(string)"/> separately.
+    /// </summary>
+    public static RenderedMarkdown Render(string markdown)
     {
         var document = Markdig.Markdown.Parse(markdown, Pipeline);
+        var outline = BuildOutline(document);
+        return new RenderedMarkdown(Markdig.Markdown.ToHtml(document, Pipeline), outline);
+    }
+
+    private static IReadOnlyList<OutlineItem> BuildOutline(MarkdownDocument document)
+    {
         var items = new List<OutlineItem>();
         foreach (var heading in document.Descendants<HeadingBlock>())
         {

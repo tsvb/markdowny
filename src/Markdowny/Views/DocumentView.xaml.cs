@@ -297,8 +297,8 @@ public sealed partial class DocumentView : UserControl
 
         PreviewColumn.Width = settings.ShowPreview ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
         PreviewBorder.Visibility = settings.ShowPreview ? Visibility.Visible : Visibility.Collapsed;
-        if (settings.ShowPreview) _ = RefreshPreviewAsync();
 
+        // Analysis renders the outline and preview for the new settings.
         _analysisTimer.Stop();
         _analysisTimer.Start();
     }
@@ -310,14 +310,14 @@ public sealed partial class DocumentView : UserControl
         _preview.SetColorScheme(theme);
     }
 
-    private async Task RefreshPreviewAsync()
+    private async Task RefreshPreviewAsync(string html)
     {
         try
         {
             await _preview.EnsureInitializedAsync();
             _preview.SetColorScheme(RequestedTheme);
             _preview.SetDocumentPath(FilePath);
-            await _preview.RenderAsync(Editor.GetText());
+            await _preview.RenderAsync(html);
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or FileNotFoundException)
         {
@@ -396,12 +396,19 @@ public sealed partial class DocumentView : UserControl
         Stats = DocumentStats.Compute(text);
         IsDirty = text != _savedText;
 
-        if (_settings.ShowOutline || _settings.ShowPreview)
+        // The outline is also needed with only the preview shown: it scrolls the preview to the caret's heading.
+        if (_settings.ShowPreview)
+        {
+            var rendered = MarkdownRenderer.Render(text);
+            _outline = rendered.Outline;
+            UpdateOutlineList();
+            _ = RefreshPreviewAsync(rendered.Html);
+        }
+        else if (_settings.ShowOutline)
         {
             _outline = MarkdownRenderer.BuildOutline(text);
             UpdateOutlineList();
         }
-        if (_settings.ShowPreview) _ = RefreshPreviewAsync();
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
