@@ -10,7 +10,17 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # Each platform builds, tests, and runs the UI self-test natively on its own CPU.
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            runner: windows-latest
+          - platform: ARM64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
 
@@ -24,14 +34,9 @@ jobs:
       - name: Unit tests
         run: dotnet test markdowny.slnx -c Release --no-build
 
-      - name: Publish (self-contained, x64)
-        run: dotnet publish src/Markdowny -c Release -p:Platform=x64 -o publish
+      - name: Publish (self-contained)
+        run: dotnet publish src/Markdowny -c Release -p:Platform=${{ matrix.platform }} -o publish
 
-      # Starts the real app, exercises files, editing, outline and preview, then exits.
       - name: UI self-test
         shell: pwsh
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'self-test.log'
-          $p = Start-Process -FilePath publish/Markdowny.exe -ArgumentList '--self-test', $log -PassThru -Wait
-          if (Test-Path $log) { Get-Content $log }
-          exit $p.ExitCode
+        run: ./.github/scripts/self-test.ps1 publish/Markdowny.exe

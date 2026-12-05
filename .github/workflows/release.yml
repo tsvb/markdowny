@@ -1,19 +1,27 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build self-contained zips and publish a GitHub release.
+# Push a tag such as v0.1.0 to build, self-test, and publish a GitHub release with x64 and ARM64 zips.
+# Run it by hand (Actions > Release > Run workflow) for a dry run: the zips are built, tested, and
+# kept as workflow artifacts, and no release is created.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   publish:
-    runs-on: windows-latest
+    name: publish (${{ matrix.platform }})
     strategy:
       matrix:
-        platform: [x64, ARM64]
+        include:
+          - platform: x64
+            runner: windows-latest
+          - platform: ARM64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
 
@@ -22,12 +30,29 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Publish
+        id: publish
         shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          $version = '${{ github.ref_name }}'.TrimStart('v')
-          dotnet publish src/Markdowny -c Release -p:Platform=${{ matrix.platform }} -p:Version=$version -o out/markdowny
-          $arch = '${{ matrix.platform }}'.ToLowerInvariant()
-          Compress-Archive -Path out/markdowny -DestinationPath "markdowny-$version-win-$arch.zip"
+          $version = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME.TrimStart('v') } else { '0.0.0-dryrun' }
+          dotnet publish src/Markdowny -c Release -p:Platform=$env:PLATFORM -p:Version=$version -o out/markdowny
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      # A build that fails the self-test is never zipped or released.
+      - name: UI self-test
+        shell: pwsh
+        run: ./.github/scripts/self-test.ps1 out/markdowny/Markdowny.exe
+
+      - name: Zip
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.publish.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: Compress-Archive -Path out/markdowny -DestinationPath "markdowny-$env:VERSION-win-$($env:PLATFORM.ToLowerInvariant()).zip"
 
       - uses: actions/upload-artifact@v6
         with:
@@ -36,6 +61,7 @@ jobs:
 
   release:
     needs: publish
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v6
@@ -45,4 +71,4 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create '${{ github.ref_name }}' markdowny-*.zip --repo '${{ github.repository }}' --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" markdowny-*.zip --repo "$GITHUB_REPOSITORY" --generate-notes
