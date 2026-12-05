@@ -44,14 +44,20 @@ public sealed partial class DocumentView : UserControl
         InitializeComponent();
         _preview = new PreviewHost(PreviewView);
 
-        Editor.SelectSyntaxHighlightingById(SyntaxHighlightID.Markdown);
-        Editor.EnableSyntaxHighlighting = true;
-
-        // Typing one of these with text selected wraps the selection (e.g. select a word, type *).
-        if (Editor.SyntaxHighlighting is { } language)
+        // A language of our own per editor: the highlight rule reads this editor's lines.
+        Editor.SyntaxHighlighting = new SyntaxHighlightLanguage
         {
-            language.AutoPairingPair = [new("*"), new("_"), new("`"), new("~"), new("\""), new("(", ")"), new("[", "]")];
-        }
+            Name = "Markdown",
+            Author = "markdowny",
+            Description = "Markdown",
+            Filter = [".md"],
+            HighlightRules = [new MarkdownHighlightRule(Editor)],
+            // Typing one of these with text selected wraps the selection (e.g. select a word, type *).
+            AutoPairingPair = [new("*"), new("_"), new("`"), new("~"), new("\""), new("(", ")"), new("[", "]")],
+        };
+        Editor.EnableSyntaxHighlighting = true;
+        // The highlight rule marks URLs; the editor's own link underline would also take trailing punctuation.
+        Editor.HighlightLinks = false;
         Editor.DoAutoPairing = true;
         Editor.AutoPairOnlyOnSelection = true;
         Editor.ControlW_SelectWord = false;

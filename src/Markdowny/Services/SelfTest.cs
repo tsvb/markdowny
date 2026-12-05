@@ -100,6 +100,28 @@ public static class SelfTest
             Check("find", editor.BeginSearch("Title", false, true) == SearchResult.Found);
             editor.EndSearch();
 
+            // Highlighting: scrolled into a long code block, its opening fence is out of view.
+            // (A fresh tab: in the self-test, the tab used above isn't drawn, so it can't scroll.)
+            var codeView = window.NewDocument();
+            await Task.Delay(500);
+            var codeEditor = codeView.TextEditor;
+            var code = Enumerable.Range(0, 200).Select(i => $"**not bold** {i}");
+            codeEditor.LoadText(string.Join("\n", ["# Code", "```", .. code, "```", "after *it*"]));
+            codeEditor.LineEnding = LineEnding.LF;
+            foreach (var wrap in new[] { true, false })
+            {
+                codeEditor.WordWrap = wrap;
+                await Task.Delay(300);
+                codeEditor.ScrollLineToCenter(150);
+                await WaitUntil(() => codeEditor.GetLineFromPoint(new Windows.Foundation.Point(0, 0)) > 50, TimeSpan.FromSeconds(3));
+                var (top, kind) = VisibleFirstLineKind(codeEditor);
+                Check($"highlighting: code block scrolled past its fence (wrap {wrap})", top > 50 && kind == Core.Markdown.MarkdownTokenKind.Code, $"top {top}, {kind}");
+            }
+            codeEditor.SetLineText(1, "not a fence");
+            var (topAfter, kindAfter) = VisibleFirstLineKind(codeEditor);
+            Check("highlighting: removing the fence updates lines below", kindAfter == Core.Markdown.MarkdownTokenKind.Syntax, $"top {topAfter}, {kindAfter}");
+            await window.CloseDocumentAsync(codeView);
+
             // 3. Outline and preview.
             var markdownPath = Path.Combine(folder, "preview.md");
             await File.WriteAllBytesAsync(Path.Combine(folder, "pixel.png"), Convert.FromBase64String(OnePixelPng));
@@ -181,6 +203,17 @@ public static class SelfTest
     }
 
     private static string Escape(string text) => text.Replace("\r", "\\r").Replace("\n", "\\n");
+
+    /// <summary>Runs the highlight rule the way the editor does for the visible lines; returns the first line's first kind.</summary>
+    private static (int Top, Core.Markdown.MarkdownTokenKind? Kind) VisibleFirstLineKind(TextControlBox editor)
+    {
+        var top = editor.GetLineFromPoint(new Windows.Foundation.Point(0, 0));
+        var lines = Enumerable.Range(top, Math.Min(20, editor.NumberOfLines - top)).Select(editor.GetLineText).ToArray();
+        var rule = (MarkdownHighlightRule)editor.SyntaxHighlighting.HighlightRules[0];
+        var spans = rule.GetHighlights(lines, string.Join("\n", lines), "\n");
+        var first = spans.FirstOrDefault(s => s.Start == 0);
+        return (top, spans.Count == 0 ? null : MarkdownHighlightRule.KindOf(first.ColorLight));
+    }
 
     private static Task<bool> WaitUntil(Func<bool> condition, TimeSpan timeout) =>
         WaitUntilAsync(() => Task.FromResult(condition()), timeout);

@@ -11,7 +11,8 @@ rendered preview are there when you want them.
 
 ## Features
 
-- **Markdown editing**: syntax highlighting, formatting shortcuts, smart lists (Enter continues
+- **Markdown editing**: highlighting that dims Markdown syntax and understands code blocks, tables,
+  and front matter; formatting shortcuts, smart lists (Enter continues
   a list or quote, Tab and Shift+Tab indent items), wrap a selection in `*`, `_`, `` ` `` or brackets.
 - **Tabs**, recent files, drag and drop, and opening files from the command line.
 - **Keeps your files as they were**: encoding, byte order mark, and line endings (LF or CRLF)

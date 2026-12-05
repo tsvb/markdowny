@@ -46,6 +46,14 @@ public partial class App : Application
         {
             _window.SuppressDialogs = true;
             var exitCode = await SelfTest.RunAsync(_window, selfTestLog);
+            try
+            {
+                Directory.Delete(settingsDirectory, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Leave it in the temp folder.
+            }
             Environment.Exit(exitCode);
         }
 
