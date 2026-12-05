@@ -1,7 +1,6 @@
 using System.Text;
 using Markdowny.Core.Editing;
 using Markdowny.Editor;
-using Markdowny.Views;
 using TextControlBoxNS;
 
 namespace Markdowny.Services;

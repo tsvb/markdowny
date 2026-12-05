@@ -72,7 +72,7 @@ The only prerequisite is the [.NET 10 SDK](https://dotnet.microsoft.com/download
 Visual Studio is optional; the Windows App SDK and Windows SDK build tools come from NuGet.
 
 ```powershell
-git clone <this repository>
+git clone https://github.com/tsvb/markdowny.git
 cd markdowny
 dotnet build
 dotnet test

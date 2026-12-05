@@ -1,4 +1,4 @@
-﻿using Markdowny.Core.Settings;
+using Markdowny.Core.Settings;
 using Markdowny.Services;
 using Microsoft.UI.Xaml;
 

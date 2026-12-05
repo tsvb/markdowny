@@ -18,7 +18,7 @@ using Windows.UI.Core;
 namespace Markdowny.Views;
 
 /// <summary>A row in the outline pane.</summary>
-public sealed record OutlineRow(string Title, int Line, string? Id, Thickness Indent, Windows.UI.Text.FontWeight Weight);
+public sealed record OutlineRow(string Title, int Line, Thickness Indent, Windows.UI.Text.FontWeight Weight);
 
 /// <summary>One open document: the editor plus its optional outline, preview, and find bar.</summary>
 public sealed partial class DocumentView : UserControl
@@ -413,7 +413,6 @@ public sealed partial class DocumentView : UserControl
             .Select(h => new OutlineRow(
                 h.Title.Length == 0 ? "(untitled)" : h.Title,
                 h.Line,
-                h.Id,
                 new Thickness(4 + ((h.Level - minLevel) * 14), 0, 0, 0),
                 h.Level == minLevel ? FontWeights.SemiBold : FontWeights.Normal))
             .ToList();

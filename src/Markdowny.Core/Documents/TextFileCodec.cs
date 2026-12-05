@@ -117,16 +117,6 @@ public static class TextFileCodec
         return (ending, kinds > 1);
     }
 
-    public static string LineBreak(LineEndingKind ending) => ending switch
-    {
-        LineEndingKind.CRLF => "\r\n",
-        LineEndingKind.CR => "\r",
-        _ => "\n",
-    };
-
-    public static string NormalizeLineEndings(string text, LineEndingKind ending) =>
-        text.ReplaceLineEndings(LineBreak(ending));
-
     private static byte[] Bom(Encoding encoding) => encoding switch
     {
         UTF8Encoding => [0xEF, 0xBB, 0xBF],

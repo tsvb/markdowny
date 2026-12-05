@@ -42,9 +42,6 @@ public sealed record LinePrefix(
         return Indent + Quote + ListIndent + marker;
     }
 
-    /// <summary>The prefix without the list marker (keeps indentation and quotes).</summary>
-    public string WithoutMarker => Indent + Quote + ListIndent;
-
     public static LinePrefix Parse(string line)
     {
         var i = 0;

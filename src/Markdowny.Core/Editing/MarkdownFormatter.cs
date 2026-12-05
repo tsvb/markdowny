@@ -55,11 +55,11 @@ public static class MarkdownFormatter
                 {
                     var removed = line.Remove(s, marker.Length).Remove(s - marker.Length, marker.Length);
                     var pos = new TextPos(lineIndex, s - marker.Length);
-                    return LineEdit.ReplaceLines(state, lineIndex, lineIndex, [removed], pos, pos);
+                    return LineEdit.ReplaceLines(lineIndex, lineIndex, [removed], pos, pos);
                 }
                 var inserted = line.Insert(s, marker + marker);
                 var caret = new TextPos(lineIndex, s + marker.Length);
-                return LineEdit.ReplaceLines(state, lineIndex, lineIndex, [inserted], caret, caret);
+                return LineEdit.ReplaceLines(lineIndex, lineIndex, [inserted], caret, caret);
             }
         }
 
@@ -67,7 +67,7 @@ public static class MarkdownFormatter
         if (HasMarkerAround(line, s, e, marker, style))
         {
             var unwrapped = line.Remove(e, marker.Length).Remove(s - marker.Length, marker.Length);
-            return Select(state, lineIndex, unwrapped, s - marker.Length, e - marker.Length);
+            return Select(lineIndex, unwrapped, s - marker.Length, e - marker.Length);
         }
 
         // Selection includes the markers: unwrap the inside.
@@ -77,11 +77,11 @@ public static class MarkdownFormatter
         {
             var inner = selected[marker.Length..^marker.Length];
             var newLine = line[..s] + inner + line[e..];
-            return Select(state, lineIndex, newLine, s, s + inner.Length);
+            return Select(lineIndex, newLine, s, s + inner.Length);
         }
 
         var wrapped = line[..s] + marker + selected + marker + line[e..];
-        return Select(state, lineIndex, wrapped, s + marker.Length, e + marker.Length);
+        return Select(lineIndex, wrapped, s + marker.Length, e + marker.Length);
     }
 
     /// <summary>Sets the heading level (1-6) of the selected lines; the same level again removes it. 0 removes headings.</summary>
@@ -107,7 +107,7 @@ public static class MarkdownFormatter
             newLines.Add(newLine);
         }
 
-        return LineEdit.ReplaceLines(state, first, last, newLines,
+        return LineEdit.ReplaceLines(first, last, newLines,
             ShiftCol(state.SelectionStart, first, deltas, state.HasSelection), ShiftCol(state.SelectionEnd, first, deltas));
     }
 
@@ -162,7 +162,7 @@ public static class MarkdownFormatter
             newLines.Add(newLine);
         }
 
-        return LineEdit.ReplaceLines(state, first, last, newLines,
+        return LineEdit.ReplaceLines(first, last, newLines,
             ShiftCol(state.SelectionStart, first, deltas, state.HasSelection), ShiftCol(state.SelectionEnd, first, deltas));
     }
 
@@ -184,13 +184,13 @@ public static class MarkdownFormatter
         {
             var text = $"{bang}[]({selected})";
             var caret = s + bang.Length + 1;
-            return Select(state, lineIndex, line[..s] + text + line[e..], caret, caret);
+            return Select(lineIndex, line[..s] + text + line[e..], caret, caret);
         }
 
         var label = selected;
         var inserted = $"{bang}[{label}](url)";
         var urlStart = s + bang.Length + 1 + label.Length + 2;
-        return Select(state, lineIndex, line[..s] + inserted + line[e..], urlStart, urlStart + 3);
+        return Select(lineIndex, line[..s] + inserted + line[e..], urlStart, urlStart + 3);
     }
 
     /// <summary>Wraps the selected lines in a fenced code block, or inserts an empty one.</summary>
@@ -201,14 +201,14 @@ public static class MarkdownFormatter
         if (!state.HasSelection && state.Lines[lineIndex].Trim().Length == 0)
         {
             var caret = new TextPos(lineIndex + 1, 0);
-            return LineEdit.ReplaceLines(state, lineIndex, lineIndex, ["```", string.Empty, "```"], caret, caret);
+            return LineEdit.ReplaceLines(lineIndex, lineIndex, ["```", string.Empty, "```"], caret, caret);
         }
 
         var block = new List<string> { "```" };
         for (var i = first; i <= last; i++) block.Add(state.Lines[i]);
         block.Add("```");
         var languagePos = new TextPos(first, 3);
-        return LineEdit.ReplaceLines(state, first, last, block, languagePos, languagePos);
+        return LineEdit.ReplaceLines(first, last, block, languagePos, languagePos);
     }
 
     /// <summary>Inserts a 2x2 table and selects the first header cell.</summary>
@@ -224,14 +224,14 @@ public static class MarkdownFormatter
         var current = state.Lines[lineIndex];
         if (current.Trim().Length == 0)
         {
-            return LineEdit.ReplaceLines(state, lineIndex, lineIndex, table,
+            return LineEdit.ReplaceLines(lineIndex, lineIndex, table,
                 new TextPos(lineIndex, 2), new TextPos(lineIndex, 10));
         }
 
         // Tables need a blank line before them when they follow a paragraph.
         var lines = new List<string> { current, string.Empty };
         lines.AddRange(table);
-        return LineEdit.ReplaceLines(state, lineIndex, lineIndex, lines,
+        return LineEdit.ReplaceLines(lineIndex, lineIndex, lines,
             new TextPos(lineIndex + 2, 2), new TextPos(lineIndex + 2, 10));
     }
 
@@ -283,12 +283,12 @@ public static class MarkdownFormatter
         var newLines = new List<string> { firstLine };
         for (var i = start.Line + 1; i < end.Line; i++) newLines.Add(state.Lines[i]);
         newLines.Add(lastLine);
-        return LineEdit.ReplaceLines(state, start.Line, end.Line, newLines,
+        return LineEdit.ReplaceLines(start.Line, end.Line, newLines,
             start with { Col = start.Col + marker.Length }, end);
     }
 
-    private static LineEdit Select(EditorState state, int lineIndex, string newLine, int selStart, int selEnd) =>
-        LineEdit.ReplaceLines(state, lineIndex, lineIndex, [newLine], new TextPos(lineIndex, selStart), new TextPos(lineIndex, selEnd));
+    private static LineEdit Select(int lineIndex, string newLine, int selStart, int selEnd) =>
+        LineEdit.ReplaceLines(lineIndex, lineIndex, [newLine], new TextPos(lineIndex, selStart), new TextPos(lineIndex, selEnd));
 
     private static (int Start, int End) WordAt(string line, int col)
     {

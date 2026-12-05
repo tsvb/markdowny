@@ -34,9 +34,6 @@ public sealed record EditorState
     public bool HasSelection => SelectionStart != SelectionEnd;
     public bool IsSingleLine => SelectionStart.Line == SelectionEnd.Line;
 
-    public static EditorState Caret(IReadOnlyList<string> lines, int line, int col) =>
-        new(lines, new TextPos(line, col), new TextPos(line, col));
-
     /// <summary>Builds a state from text with a selection given as character offsets ('\n' line breaks).</summary>
     public static EditorState FromText(string text, int selectionStart, int selectionLength = 0)
     {
@@ -86,9 +83,6 @@ public sealed record LineEdit(
         return result;
     }
 
-    /// <summary>Applies the edit and returns the text joined with '\n' (used by tests).</summary>
-    public string ApplyToText(IReadOnlyList<string> lines) => string.Join('\n', ApplyTo(lines));
-
-    internal static LineEdit ReplaceLines(EditorState state, int first, int last, IReadOnlyList<string> newLines, TextPos selStart, TextPos selEnd) =>
+    internal static LineEdit ReplaceLines(int first, int last, IReadOnlyList<string> newLines, TextPos selStart, TextPos selEnd) =>
         new(first, last - first + 1, newLines, selStart, selEnd);
 }

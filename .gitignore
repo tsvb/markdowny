@@ -53,7 +53,5 @@ _ReSharper*/
 Generated\ Files/
 *_wpftmp.csproj
 
-# Local publish output and self-test logs
-publish/
-*.pubxml.user
+# Self-test logs
 self-test*.log

@@ -24,13 +24,13 @@ public static class ListContinuation
             if (prefix.IsList && prefix.Indent.Length > 0)
             {
                 var outdented = Outdent(prefix.Indent, IndentUnit(prefix)) + prefix.Quote + prefix.ListIndent + prefix.Marker;
-                return LineEdit.ReplaceLines(state, lineIndex, lineIndex, [outdented],
+                return LineEdit.ReplaceLines(lineIndex, lineIndex, [outdented],
                     new TextPos(lineIndex, outdented.Length), new TextPos(lineIndex, outdented.Length));
             }
 
             // An empty list item inside a quote stays in the quote; an empty quote line ends the quote.
             var remaining = (prefix.IsList ? prefix.Indent + prefix.Quote : prefix.Indent).TrimEnd();
-            return LineEdit.ReplaceLines(state, lineIndex, lineIndex, [remaining],
+            return LineEdit.ReplaceLines(lineIndex, lineIndex, [remaining],
                 new TextPos(lineIndex, remaining.Length), new TextPos(lineIndex, remaining.Length));
         }
 
@@ -38,7 +38,7 @@ public static class ListContinuation
         var after = line[col..];
         var next = prefix.NextPrefix() + after.TrimStart();
         var caret = new TextPos(lineIndex + 1, prefix.NextPrefix().Length);
-        return LineEdit.ReplaceLines(state, lineIndex, lineIndex, [before, next], caret, caret);
+        return LineEdit.ReplaceLines(lineIndex, lineIndex, [before, next], caret, caret);
     }
 
     /// <summary>
@@ -79,7 +79,7 @@ public static class ListContinuation
 
         var start = Shift(state.SelectionStart, first, deltas, state.HasSelection);
         var end = Shift(state.SelectionEnd, first, deltas);
-        return LineEdit.ReplaceLines(state, first, last, newLines, start, end);
+        return LineEdit.ReplaceLines(first, last, newLines, start, end);
     }
 
     private static TextPos Shift(TextPos pos, int first, int[] deltas, bool keepLineStart = false)
