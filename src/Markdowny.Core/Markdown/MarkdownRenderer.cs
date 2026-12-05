@@ -4,6 +4,7 @@ using Markdig;
 using Markdig.Renderers.Html;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
+using Markdowny.Core.Preview;
 
 namespace Markdowny.Core.Markdown;
 
@@ -52,19 +53,15 @@ public static class MarkdownRenderer
     }
 
     /// <summary>
-    /// Builds a complete HTML page. Unless <paramref name="forExport"/> is set, a
-    /// Content-Security-Policy blocks scripts and allows images only from https (which includes
-    /// <paramref name="baseHref"/>, the document's folder), http, and data: URLs.
+    /// Builds a complete HTML page with a Content-Security-Policy (see <see cref="ContentSecurityPolicy"/>).
+    /// <paramref name="allowRemoteImages"/> lets the preview load https images from the web.
     /// </summary>
-    public static string BuildPage(string bodyHtml, string title, string css, string? baseHref = null, bool forExport = false)
+    public static string BuildPage(string bodyHtml, string title, string css, string? baseHref = null, bool forExport = false, bool allowRemoteImages = true)
     {
         var sb = new StringBuilder();
         sb.Append("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
         sb.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-        if (!forExport)
-        {
-            sb.Append("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'\">\n");
-        }
+        sb.Append("<meta http-equiv=\"Content-Security-Policy\" content=\"").Append(ContentSecurityPolicy(forExport, allowRemoteImages)).Append("\">\n");
         if (baseHref is not null) sb.Append("<base href=\"").Append(WebUtility.HtmlEncode(baseHref)).Append("\">\n");
         sb.Append("<title>").Append(WebUtility.HtmlEncode(title)).Append("</title>\n");
         sb.Append("<style>\n").Append(css).Append("\n</style>\n</head>\n<body>\n<article id=\"content\" class=\"markdown-body\">\n");
@@ -72,6 +69,16 @@ public static class MarkdownRenderer
         sb.Append("</article>\n</body>\n</html>\n");
         return sb.ToString();
     }
+
+    /// <summary>
+    /// The preview's policy allows nothing but inline styles and images from the document's
+    /// folder (served from doc.markdowny), data: URLs, and, with <paramref name="allowRemoteImages"/>,
+    /// https. It blocks scripts, frames, fonts, form posts, and other base URLs. An exported page only
+    /// blocks scripts, plugins, and form posts, so its images and styles keep working wherever it is opened.
+    /// </summary>
+    internal static string ContentSecurityPolicy(bool forExport, bool allowRemoteImages) => forExport
+        ? "script-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"
+        : $"default-src 'none'; img-src https://{PreviewPaths.DocumentHost} data:{(allowRemoteImages ? " https:" : string.Empty)}; style-src 'unsafe-inline'; form-action 'none'; base-uri https://{PreviewPaths.DocumentHost}";
 
     private static string PlainText(ContainerInline container)
     {

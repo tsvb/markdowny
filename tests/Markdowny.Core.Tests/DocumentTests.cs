@@ -84,10 +84,12 @@ public class MarkdownRendererTests
     }
 
     [Fact]
-    public void Page_has_csp_unless_exported()
+    public void Page_has_csp_and_export_blocks_only_scripts()
     {
-        Assert.Contains("Content-Security-Policy", MarkdownRenderer.BuildPage("<p>x</p>", "t", "", "https://doc.markdowny/"));
-        Assert.DoesNotContain("Content-Security-Policy", MarkdownRenderer.BuildPage("<p>x</p>", "t", "", forExport: true));
+        Assert.Contains("default-src 'none'", MarkdownRenderer.BuildPage("<p>x</p>", "t", "", "https://doc.markdowny/"));
+        var export = MarkdownRenderer.BuildPage("<p>x</p>", "t", "", forExport: true);
+        Assert.Contains("script-src 'none'", export);
+        Assert.DoesNotContain("default-src", export);
     }
 
     [Fact]

@@ -33,6 +33,7 @@ public partial class App : Application
         {
             selfTestLog = arguments.ElementAtOrDefault(selfTestIndex + 1) ?? Path.Combine(DataDirectory, "self-test.log");
             arguments.Clear();
+            ExternalLinks.Suppress = true;
         }
 
         var settingsDirectory = selfTestLog is null ? DataDirectory : Path.Combine(Path.GetTempPath(), $"markdowny-selftest-{Guid.NewGuid():N}");

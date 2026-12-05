@@ -28,6 +28,8 @@ public sealed class AppSettings
     public bool ShowPreview { get; set; }
     public bool ShowStatusBar { get; set; } = true;
     public bool AutoSave { get; set; }
+    /// <summary>Whether the preview loads https images from the web (a document's author can see when it is opened).</summary>
+    public bool LoadRemoteImages { get; set; } = true;
     public bool UseSpacesForTabs { get; set; } = true;
     public int TabSize { get; set; } = 4;
     public List<string> RecentFiles { get; set; } = [];

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Markdowny.Core.Documents;
 using Markdowny.Core.Editing;
 using Markdowny.Core.Markdown;
+using Markdowny.Core.Preview;
 using Markdowny.Core.Settings;
 using Markdowny.Editor;
 using Markdowny.Services;
@@ -32,10 +33,16 @@ public sealed partial class DocumentView : UserControl
     private byte[]? _savedHash;
     private FileSystemWatcher? _watcher;
     private IReadOnlyList<OutlineItem> _outline = [];
+    private IReadOnlyList<OutlineItem>? _shownOutline;
     private string? _lastSyncedHeading;
     private bool _isDirty;
     private int _caretLine;
     private bool _closed;
+    private bool _isActive;
+    private bool _previewStale;
+    /// <summary>Changes on every edit or load, so analysis results for older text are dropped.</summary>
+    private int _textVersion;
+    private int _outlineVersion = -1;
 
     public DocumentView(AppSettings settings, string untitledName)
     {
@@ -130,6 +137,7 @@ public sealed partial class DocumentView : UserControl
         var bytes = await File.ReadAllBytesAsync(path);
         var (text, format) = TextFileCodec.Decode(bytes);
         Editor.LoadText(text, autodetectTabsSpaces: true);
+        _textVersion++;
         Editor.LineEnding = EditorAdapter.FromKind(format.LineEnding);
         Editor.SetCursorPosition(0, 0);
         FilePath = Path.GetFullPath(path);
@@ -140,7 +148,10 @@ public sealed partial class DocumentView : UserControl
         ChangedOnDiskBar.IsOpen = false;
         _preview.SetDocumentPath(FilePath);
         StartWatching();
-        Analyze();
+        // After the usual pause, so a tab that several files opened in a row pass through quickly
+        // never renders a preview.
+        _analysisTimer.Stop();
+        _analysisTimer.Start();
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -317,6 +328,7 @@ public sealed partial class DocumentView : UserControl
             await _preview.EnsureInitializedAsync();
             _preview.SetColorScheme(RequestedTheme);
             _preview.SetDocumentPath(FilePath);
+            _preview.LoadRemoteImages = _settings.LoadRemoteImages;
             await _preview.RenderAsync(html);
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or FileNotFoundException)
@@ -369,6 +381,7 @@ public sealed partial class DocumentView : UserControl
 
     private void OnTextChanged()
     {
+        _textVersion++;
         IsDirty = true;
         _analysisTimer.Stop();
         _analysisTimer.Start();
@@ -389,32 +402,86 @@ public sealed partial class DocumentView : UserControl
         if (lineChanged && _settings.ShowPreview) _ = SyncPreviewScrollAsync();
     }
 
-    /// <summary>Recomputes statistics, dirty state, outline, and preview after edits pause.</summary>
-    private void Analyze()
-    {
-        var text = Editor.GetText();
-        Stats = DocumentStats.Compute(text);
-        IsDirty = text != _savedText;
+    /// <summary>
+    /// Recomputes statistics, dirty state, outline, and preview after edits pause. Parsing and
+    /// rendering run on a worker thread; results are dropped if the text changed in the meantime
+    /// (the edit has already scheduled another analysis). Only the selected tab renders its preview:
+    /// the others render when they are selected.
+    /// </summary>
+    private void Analyze() => _ = AnalyzeAsync();
 
+    /// <summary>Time the last analysis held the UI thread (used by the self-test).</summary>
+    internal TimeSpan LastAnalysisUiTime { get; private set; }
+
+    private async Task AnalyzeAsync()
+    {
+        if (_closed) return;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var version = _textVersion;
+        var text = Editor.GetText();
+        _analysisTimer.Interval = AnalysisDelayFor(text.Length);
+        var render = _settings.ShowPreview && IsActive;
         // The outline is also needed with only the preview shown: it scrolls the preview to the caret's heading.
-        if (_settings.ShowPreview)
+        var outline = _settings.ShowPreview || _settings.ShowOutline;
+        var uiTime = stopwatch.Elapsed;
+
+        var (stats, rendered, headings) = await Task.Run(() =>
         {
-            var rendered = MarkdownRenderer.Render(text);
-            _outline = rendered.Outline;
-            UpdateOutlineList();
-            _ = RefreshPreviewAsync(rendered.Html);
-        }
-        else if (_settings.ShowOutline)
+            var stats = DocumentStats.Compute(text);
+            if (render)
+            {
+                var result = MarkdownRenderer.Render(text);
+                return (stats, result, result.Outline);
+            }
+            return (stats, (RenderedMarkdown?)null, outline ? MarkdownRenderer.BuildOutline(text) : null);
+        });
+        if (_closed || version != _textVersion) return;
+
+        stopwatch.Restart();
+        Stats = stats;
+        IsDirty = text != _savedText;
+        if (headings is not null)
         {
-            _outline = MarkdownRenderer.BuildOutline(text);
+            _outline = headings;
+            _outlineVersion = version;
             UpdateOutlineList();
         }
+        // The tab may have lost the selection while the text was rendered (several files opened in a row).
+        var show = rendered is not null && IsActive;
+        _previewStale = _settings.ShowPreview && !show;
+        if (show) _ = RefreshPreviewAsync(rendered!.Html);
         StatusChanged?.Invoke(this, EventArgs.Empty);
+        LastAnalysisUiTime = uiTime + stopwatch.Elapsed;
     }
 
+    /// <summary>
+    /// The pause in typing before analysis: 350 ms, and longer for documents over 500,000
+    /// characters (up to 1 second), so long documents aren't re-rendered at every short pause.
+    /// </summary>
+    internal static TimeSpan AnalysisDelayFor(int length) =>
+        TimeSpan.FromMilliseconds(Math.Min(1000, 350 + (Math.Max(0, length - 500_000) / 4000)));
+
+    /// <summary>
+    /// Whether this is the selected tab. A tab that isn't selected doesn't render its preview (or
+    /// create a WebView2 for it) until it is.
+    /// </summary>
+    public bool IsActive
+    {
+        get => _isActive;
+        set
+        {
+            if (_isActive == value) return;
+            _isActive = value;
+            if (value && _previewStale) Analyze();
+        }
+    }
+
+    /// <summary>Shows <see cref="_outline"/> in the outline pane, unless the pane already shows the same headings.</summary>
     private void UpdateOutlineList()
     {
         if (!_settings.ShowOutline) return;
+        if (_shownOutline is not null && _shownOutline.SequenceEqual(_outline)) return;
+        _shownOutline = _outline;
         var minLevel = _outline.Count == 0 ? 1 : _outline.Min(h => h.Level);
         OutlineList.ItemsSource = _outline
             .Select(h => new OutlineRow(
@@ -451,12 +518,13 @@ public sealed partial class DocumentView : UserControl
         {
             // A heading in this document.
             var id = Uri.UnescapeDataString(target[1..]);
-            var heading = MarkdownRenderer.BuildOutline(Editor.GetText()).FirstOrDefault(h => h.Id == id);
+            var outline = _outlineVersion == _textVersion ? _outline : MarkdownRenderer.BuildOutline(Editor.GetText());
+            var heading = outline.FirstOrDefault(h => h.Id == id);
             if (heading is not null) GoToLine(heading.Line);
         }
         else if (Uri.TryCreate(target, UriKind.Absolute, out var uri) && !uri.IsFile)
         {
-            if (uri.Scheme is "http" or "https" or "mailto") _ = Launcher.LaunchUriAsync(uri);
+            ExternalLinks.Open(uri);
         }
         else if (LocalPathFor(target, uri) is { } path)
         {
@@ -466,15 +534,26 @@ public sealed partial class DocumentView : UserControl
         return target;
     }
 
-    /// <summary>A file link as a full path: relative links resolve against this document's folder.</summary>
+    /// <summary>
+    /// A file link as a full path: relative links resolve against this document's folder. Paths on
+    /// other computers are dropped (see <see cref="PreviewPaths.IsAllowedPath"/>).
+    /// </summary>
     private string? LocalPathFor(string target, Uri? absolute)
     {
         try
         {
-            if (absolute is { IsFile: true }) return absolute.LocalPath;
-            var relative = Uri.UnescapeDataString(target.Split('#', '?')[0]).Replace('/', Path.DirectorySeparatorChar);
-            if (relative.Length == 0 || FilePath is null) return null;
-            return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(FilePath)!, relative));
+            string path;
+            if (absolute is { IsFile: true })
+            {
+                path = absolute.LocalPath;
+            }
+            else
+            {
+                var relative = Uri.UnescapeDataString(target.Split('#', '?')[0]).Replace('/', Path.DirectorySeparatorChar);
+                if (relative.Length == 0 || FilePath is null) return null;
+                path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(FilePath)!, relative));
+            }
+            return PreviewPaths.IsAllowedPath(path, FilePath) ? path : null;
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {

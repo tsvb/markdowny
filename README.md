@@ -31,8 +31,10 @@ rendered preview are there when you want them.
 - **Find and replace** with match case and whole word.
 - **Outline** of the document's headings; click a heading to jump to it.
 - **Preview** (optional) rendered with GitHub-flavored Markdown: tables, task lists, footnotes,
-  front matter. Local images load from the document's folder; scripts in documents are blocked;
-  links open in your browser. **Export as HTML.**
+  front matter. Local images load from the document's folder; web images can be turned off in
+  Settings. Scripts in documents are blocked, and a document can't make the app open a browser or
+  reach another computer's shared folders by itself; links open in your browser when clicked.
+  **Export as HTML** (scripts in the document stay blocked in the exported page).
 - **View options**: light, dark, or follow Windows; Mica window; font and size; word wrap; line
   numbers; visible whitespace; readable line width; typewriter mode; zoom.
 - **Status bar**: line and column, words, characters, reading time, line endings, encoding.

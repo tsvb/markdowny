@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Markdowny.Core.Markdown;
+using Markdowny.Core.Preview;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
 
@@ -9,13 +11,23 @@ namespace Markdowny.Services;
 /// Renders the Markdown preview in a WebView2. The page is loaded once and its content replaced
 /// on each update, so the scroll position survives re-rendering.
 /// </summary>
+/// <remarks>
+/// A document may come from anyone, so the preview treats it as untrusted: the page's
+/// Content-Security-Policy blocks scripts, the page never navigates (links are handed to
+/// <see cref="HandleLink"/>), and only image files the document may reach are served
+/// (see <see cref="PreviewPaths.IsAllowedPath"/>).
+/// </remarks>
 public sealed class PreviewHost(WebView2 webView)
 {
     /// <summary>Serves the preview page itself from %LOCALAPPDATA%\markdowny\preview.</summary>
     private const string ShellHost = "app.markdowny";
 
-    /// <summary>Serves images referenced by the document: https://doc.markdowny/C:/path/to/image.png.</summary>
-    private const string DocumentHost = "doc.markdowny";
+    /// <summary>The preview page that allows remote (https) images, and the one that doesn't.</summary>
+    private const string RemotePage = "index.html";
+    private const string LocalPage = "index-local.html";
+
+    /// <summary>Larger image files are not shown in the preview.</summary>
+    private const long MaxImageBytes = 50L * 1024 * 1024;
 
     private static readonly Dictionary<string, string> ImageTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -30,16 +42,29 @@ public sealed class PreviewHost(WebView2 webView)
         [".svg"] = "image/svg+xml",
     };
 
+    private static int s_resourceRequests;
     private static Task<CoreWebView2Environment>? s_environment;
     private static string? s_css;
     private static string? s_shellFolder;
 
     private Task? _initialization;
     private string? _documentPath;
+    private string? _page;
+    private string? _expectedNavigation;
+    private int _renderSequence;
     private string _lastHtml = string.Empty;
     private string _lastBase = string.Empty;
 
     public bool IsReady { get; private set; }
+
+    /// <summary>Whether the preview may load https images from the web (the default).</summary>
+    public bool LoadRemoteImages { get; set; } = true;
+
+    /// <summary>Requests for document files the preview has handled, in all previews (used by the self-test).</summary>
+    internal static int ResourceRequestCount => Volatile.Read(ref s_resourceRequests);
+
+    /// <summary>When set (by the self-test), records each file path the preview looks up.</summary>
+    internal static System.Collections.Concurrent.ConcurrentQueue<string>? ProbedPaths { get; set; }
 
     /// <summary>A link to a local file or folder was clicked (the path, not yet checked to exist).</summary>
     public event EventHandler<string>? LocalLinkClicked;
@@ -58,18 +83,29 @@ public sealed class PreviewHost(WebView2 webView)
         var environment = await GetEnvironmentAsync();
         await webView.EnsureCoreWebView2Async(environment);
         var core = webView.CoreWebView2;
-        core.Settings.AreDevToolsEnabled = false;
-        core.Settings.IsStatusBarEnabled = false;
-        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
-        core.Settings.IsGeneralAutofillEnabled = false;
-        core.Settings.IsPasswordAutosaveEnabled = false;
+        var settings = core.Settings;
+        settings.AreDevToolsEnabled = false;
+        settings.IsStatusBarEnabled = false;
+        settings.AreBrowserAcceleratorKeysEnabled = false;
+        settings.IsGeneralAutofillEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
+        // The page runs no script of its own: content is set with ExecuteScriptAsync, which this
+        // setting doesn't affect. Nothing talks back to the app from the page either.
+        settings.IsScriptEnabled = false;
+        settings.IsWebMessageEnabled = false;
+        settings.AreHostObjectsAllowed = false;
+        settings.AreDefaultScriptDialogsEnabled = false;
 
-        // The preview never navigates away: links are handled by HandleLink.
+        // The preview only navigates to its own page: links are handled by HandleLink.
         core.NavigationStarting += (_, e) =>
         {
-            if (e.Uri.StartsWith($"https://{ShellHost}/", StringComparison.OrdinalIgnoreCase)) return;
+            if (_expectedNavigation is not null && e.Uri == _expectedNavigation)
+            {
+                _expectedNavigation = null;
+                return;
+            }
             e.Cancel = true;
-            HandleLink(e.Uri);
+            if (!e.Uri.StartsWith($"https://{ShellHost}/", StringComparison.OrdinalIgnoreCase)) HandleLink(e.Uri);
         };
         core.NewWindowRequested += (_, e) =>
         {
@@ -77,9 +113,19 @@ public sealed class PreviewHost(WebView2 webView)
             HandleLink(e.Uri);
         };
 
-        core.AddWebResourceRequestedFilter($"https://{DocumentHost}/*", CoreWebView2WebResourceContext.All);
+        core.AddWebResourceRequestedFilter($"https://{PreviewPaths.DocumentHost}/*", CoreWebView2WebResourceContext.All);
         core.WebResourceRequested += OnWebResourceRequested;
+        core.SetVirtualHostNameToFolderMapping(ShellHost, GetShellFolder(), CoreWebView2HostResourceAccessKind.DenyCors);
+        await LoadPageAsync();
+        IsReady = true;
+    }
 
+    /// <summary>Loads the preview page for the <see cref="LoadRemoteImages"/> setting, unless it is already loaded.</summary>
+    private async Task LoadPageAsync()
+    {
+        var page = LoadRemoteImages ? RemotePage : LocalPage;
+        if (page == _page) return;
+        var core = webView.CoreWebView2;
         var loaded = new TaskCompletionSource();
         void OnCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
         {
@@ -87,10 +133,12 @@ public sealed class PreviewHost(WebView2 webView)
             loaded.TrySetResult();
         }
         core.NavigationCompleted += OnCompleted;
-        core.SetVirtualHostNameToFolderMapping(ShellHost, GetShellFolder(), CoreWebView2HostResourceAccessKind.DenyCors);
-        core.Navigate($"https://{ShellHost}/index.html");
+        _expectedNavigation = $"https://{ShellHost}/{page}";
+        _page = page;
+        _lastHtml = string.Empty;
+        _lastBase = string.Empty;
+        core.Navigate(_expectedNavigation);
         await loaded.Task;
-        IsReady = true;
     }
 
     public void SetColorScheme(Microsoft.UI.Xaml.ElementTheme theme)
@@ -111,13 +159,36 @@ public sealed class PreviewHost(WebView2 webView)
     public async Task RenderAsync(string html)
     {
         await EnsureInitializedAsync();
-        var baseHref = BaseHrefFor(_documentPath is null ? null : Path.GetDirectoryName(_documentPath));
+        await LoadPageAsync();
+        var baseHref = PreviewPaths.BaseHrefFor(_documentPath is null ? null : Path.GetDirectoryName(_documentPath));
         if (html == _lastHtml && baseHref == _lastBase) return;
         _lastHtml = html;
         _lastBase = baseHref;
-        await webView.CoreWebView2.ExecuteScriptAsync(
-            $"document.querySelector('base').href = {JsString(baseHref)}; document.getElementById('content').innerHTML = {JsString(html)};");
+        var sequence = ++_renderSequence;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        // Encoding a long document takes a while, so it is done on a worker thread. A newer render
+        // started meanwhile wins: this one must not replace it with older content.
+        var script = await Task.Run(() => RenderScript(html, baseHref));
+        if (sequence != _renderSequence) return;
+        await webView.CoreWebView2.ExecuteScriptAsync(script);
+        LastRenderTime = stopwatch.Elapsed;
     }
+
+    /// <summary>
+    /// The script that shows new content. The HTML is parsed in an inert &lt;template&gt; (nothing
+    /// in it loads or runs), elements that could redirect the page or change how its URLs resolve
+    /// are removed, and the rest is shown.
+    /// </summary>
+    private static string RenderScript(string html, string baseHref) =>
+        "(function (html, base) {" +
+        " document.querySelector('base').href = base;" +
+        " var t = document.createElement('template'); t.innerHTML = html;" +
+        " t.content.querySelectorAll('meta, base, link').forEach(function (e) { e.remove(); });" +
+        " document.getElementById('content').replaceChildren(t.content);" +
+        $"}})({JsString(html)}, {JsString(baseHref)});";
+
+    /// <summary>How long the last content update took in the page (used by the self-test).</summary>
+    internal TimeSpan LastRenderTime { get; private set; }
 
     public async Task ScrollToHeadingAsync(string? id)
     {
@@ -131,45 +202,59 @@ public sealed class PreviewHost(WebView2 webView)
     /// <summary>Runs a script and returns its JSON result (used by the self-test).</summary>
     public Task<string> EvaluateAsync(string script) => webView.CoreWebView2.ExecuteScriptAsync(script).AsTask();
 
-    /// <summary>https://doc.markdowny/C:/docs/ for C:\docs; UNC paths become /UNC/server/share/.</summary>
-    internal static string BaseHrefFor(string? folder)
+    /// <summary>
+    /// Serves image files the document may reach. The file is read on a worker thread, so a slow
+    /// disk or network share never blocks the UI.
+    /// </summary>
+    private async void OnWebResourceRequested(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
-        if (folder is null) return $"https://{DocumentHost}/";
-        var uri = new Uri(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar);
-        var absolute = uri.AbsolutePath.TrimStart('/');
-        var path = uri.IsUnc ? $"/UNC/{uri.Host}/{absolute}" : $"/{absolute}";
-        return $"https://{DocumentHost}{path}";
-    }
-
-    /// <summary>Maps a doc.markdowny URL back to a local file path, or null.</summary>
-    internal static string? FilePathFor(Uri uri)
-    {
-        var path = Uri.UnescapeDataString(uri.AbsolutePath);
-        if (path.StartsWith("/UNC/", StringComparison.OrdinalIgnoreCase)) return @"\\" + path[5..].Replace('/', '\\');
-        path = path.TrimStart('/');
-        return path.Length >= 2 && path[1] == ':' ? Path.GetFullPath(path.Replace('/', '\\')) : null;
-    }
-
-    /// <summary>Serves image files only, so a document can't make the preview read other files.</summary>
-    private void OnWebResourceRequested(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs e)
-    {
-        var environment = sender.Environment;
+        Interlocked.Increment(ref s_resourceRequests);
+        var deferral = e.GetDeferral();
         try
         {
-            var path = FilePathFor(new Uri(e.Request.Uri));
-            if (path is not null && ImageTypes.TryGetValue(Path.GetExtension(path), out var contentType) && File.Exists(path))
+            var url = e.Request.Uri;
+            var documentPath = _documentPath;
+            var image = await Task.Run(() => ReadImage(url, documentPath));
+            var environment = sender.Environment;
+            e.Response = image is { } found
+                ? environment.CreateWebResourceResponse(new MemoryStream(found.Bytes).AsRandomAccessStream(), 200, "OK", $"Content-Type: {found.ContentType}\r\nCache-Control: no-cache")
+                : environment.CreateWebResourceResponse(null, 404, "Not Found", string.Empty);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ObjectDisposedException)
+        {
+            // The preview was closed while the file was being read.
+        }
+        finally
+        {
+            try
             {
-                // Read into memory so the image file isn't kept open (and locked) by the preview.
-                var stream = new MemoryStream(File.ReadAllBytes(path)).AsRandomAccessStream();
-                e.Response = environment.CreateWebResourceResponse(stream, 200, "OK", $"Content-Type: {contentType}\r\nCache-Control: no-cache");
-                return;
+                deferral.Complete();
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException or ObjectDisposedException)
+            {
+                // Closed: nothing is waiting for the response.
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or UriFormatException or ArgumentException)
+    }
+
+    /// <summary>Reads an image file for a doc.markdowny URL, or returns null if it may not or can't be shown.</summary>
+    private static (byte[] Bytes, string ContentType)? ReadImage(string url, string? documentPath)
+    {
+        try
         {
-            // Fall through to 404.
+            var path = PreviewPaths.FilePathFor(new Uri(url));
+            if (path is null || !PreviewPaths.IsAllowedPath(path, documentPath)) return null;
+            if (!ImageTypes.TryGetValue(Path.GetExtension(path), out var contentType)) return null;
+            ProbedPaths?.Enqueue(path);
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > MaxImageBytes) return null;
+            // Read into memory so the image file isn't kept open (and locked) by the preview.
+            return (File.ReadAllBytes(path), contentType);
         }
-        e.Response = environment.CreateWebResourceResponse(null, 404, "Not Found", string.Empty);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or UriFormatException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     private static string GetShellFolder()
@@ -177,26 +262,29 @@ public sealed class PreviewHost(WebView2 webView)
         if (s_shellFolder is not null) return s_shellFolder;
         var folder = Path.Combine(App.DataDirectory, "preview");
         Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, "index.html"),
-            MarkdownRenderer.BuildPage(string.Empty, "Preview", Css, $"https://{DocumentHost}/"), new UTF8Encoding(false));
+        var baseHref = $"https://{PreviewPaths.DocumentHost}/";
+        File.WriteAllText(Path.Combine(folder, RemotePage),
+            MarkdownRenderer.BuildPage(string.Empty, "Preview", Css, baseHref, allowRemoteImages: true), new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(folder, LocalPage),
+            MarkdownRenderer.BuildPage(string.Empty, "Preview", Css, baseHref, allowRemoteImages: false), new UTF8Encoding(false));
         return s_shellFolder = folder;
     }
 
     /// <summary>
     /// Web links open in the browser; "#anchor" links scroll the preview; links to local files
-    /// raise <see cref="LocalLinkClicked"/>.
+    /// the document may reach raise <see cref="LocalLinkClicked"/>.
     /// </summary>
     private void HandleLink(string link)
     {
         if (!Uri.TryCreate(link, UriKind.Absolute, out var uri)) return;
-        if (!uri.Host.Equals(DocumentHost, StringComparison.OrdinalIgnoreCase))
+        if (!uri.Host.Equals(PreviewPaths.DocumentHost, StringComparison.OrdinalIgnoreCase))
         {
-            if (uri.Scheme is "http" or "https" or "mailto") _ = Windows.System.Launcher.LaunchUriAsync(uri);
+            ExternalLinks.Open(uri);
             return;
         }
 
         var fragment = uri.Fragment.Length > 1 ? Uri.UnescapeDataString(uri.Fragment[1..]) : null;
-        var path = FilePathFor(uri);
+        var path = PreviewPaths.FilePathFor(uri);
         var target = path is null ? null : Path.TrimEndingDirectorySeparator(path);
         var folder = _documentPath is null ? null : Path.GetDirectoryName(_documentPath);
         var samePage = target is null
@@ -208,7 +296,7 @@ public sealed class PreviewHost(WebView2 webView)
             if (fragment is not null) _ = ScrollToHeadingAsync(fragment);
             return;
         }
-        if (path is not null) LocalLinkClicked?.Invoke(this, path);
+        if (path is not null && PreviewPaths.IsAllowedPath(path, _documentPath)) LocalLinkClicked?.Invoke(this, path);
     }
 
     private static string LoadCss()

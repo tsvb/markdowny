@@ -38,6 +38,13 @@
 
             <ToggleSwitch x:Name="HighlightLineSwitch" Header="Highlight the current line" />
             <ToggleSwitch x:Name="AutoSaveSwitch" Header="Save files automatically (after a pause in typing and when switching away)" />
+            <ToggleSwitch x:Name="RemoteImagesSwitch" Header="Show images from the web in the preview" />
+            <TextBlock
+                Margin="0,-12,0,0"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Style="{StaticResource CaptionTextBlockStyle}"
+                Text="Loading a web image tells its server that the document was opened, and from where."
+                TextWrapping="Wrap" />
 
             <TextBlock
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"

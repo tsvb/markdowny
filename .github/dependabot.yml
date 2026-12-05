@@ -1,0 +1,15 @@
+# Weekly pull requests for new versions of the GitHub Actions and NuGet packages markdowny uses.
+# Actions are pinned to commit SHAs, so these pull requests are how they get updated.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
