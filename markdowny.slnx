@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Markdowny.Core/Markdowny.Core.csproj" />
+    <Project Path="src/Markdowny/Markdowny.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Markdowny.Core.Tests/Markdowny.Core.Tests.csproj" />
+  </Folder>
+</Solution>

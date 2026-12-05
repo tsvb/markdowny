@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Window
+    x:Class="Markdowny.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="markdowny">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+
+    <Grid
+        x:Name="Root"
+        AllowDrop="True"
+        DragOver="Root_DragOver"
+        Drop="Root_Drop"
+        PreviewKeyDown="Root_PreviewKeyDown">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TitleBar x:Name="AppTitleBar" Title="markdowny">
+            <TitleBar.IconSource>
+                <ImageIconSource ImageSource="Assets/AppIcon.ico" />
+            </TitleBar.IconSource>
+        </TitleBar>
+
+        <MenuBar Grid.Row="1">
+            <MenuBarItem Title="File">
+                <MenuFlyoutItem Click="New_Click" KeyboardAcceleratorTextOverride="Ctrl+N" Text="New">
+                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Page2" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+                <MenuFlyoutItem Click="Open_Click" KeyboardAcceleratorTextOverride="Ctrl+O" Text="Open...">
+                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="OpenFile" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+                <MenuFlyoutSubItem x:Name="RecentMenu" Text="Open recent" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Click="Save_Click" KeyboardAcceleratorTextOverride="Ctrl+S" Text="Save">
+                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Save" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+                <MenuFlyoutItem Click="SaveAs_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+S" Text="Save as..." />
+                <MenuFlyoutItem Click="SaveAll_Click" Text="Save all" />
+                <MenuFlyoutItem Click="ExportHtml_Click" Text="Export as HTML..." />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Click="CloseTab_Click" KeyboardAcceleratorTextOverride="Ctrl+W" Text="Close tab" />
+                <MenuFlyoutItem Click="Exit_Click" Text="Exit" />
+            </MenuBarItem>
+
+            <MenuBarItem Title="Edit">
+                <MenuFlyoutItem Click="Undo_Click" KeyboardAcceleratorTextOverride="Ctrl+Z" Text="Undo">
+                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Undo" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+                <MenuFlyoutItem Click="Redo_Click" KeyboardAcceleratorTextOverride="Ctrl+Y" Text="Redo">
+                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Redo" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Click="Cut_Click" KeyboardAcceleratorTextOverride="Ctrl+X" Text="Cut" />
+                <MenuFlyoutItem Click="Copy_Click" KeyboardAcceleratorTextOverride="Ctrl+C" Text="Copy" />
+                <MenuFlyoutItem Click="Paste_Click" KeyboardAcceleratorTextOverride="Ctrl+V" Text="Paste" />
+                <MenuFlyoutItem Click="SelectAll_Click" KeyboardAcceleratorTextOverride="Ctrl+A" Text="Select all" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Click="Find_Click" KeyboardAcceleratorTextOverride="Ctrl+F" Text="Find...">
+                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Find" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+                <MenuFlyoutItem Click="Replace_Click" KeyboardAcceleratorTextOverride="Ctrl+H" Text="Replace..." />
+                <MenuFlyoutItem Click="FindNext_Click" KeyboardAcceleratorTextOverride="F3" Text="Find next" />
+                <MenuFlyoutItem Click="FindPrevious_Click" KeyboardAcceleratorTextOverride="Shift+F3" Text="Find previous" />
+                <MenuFlyoutItem Click="GoToLine_Click" KeyboardAcceleratorTextOverride="Ctrl+G" Text="Go to line..." />
+            </MenuBarItem>
+
+            <MenuBarItem Title="Format">
+                <MenuFlyoutItem Click="Bold_Click" KeyboardAcceleratorTextOverride="Ctrl+B" Text="Bold" />
+                <MenuFlyoutItem Click="Italic_Click" KeyboardAcceleratorTextOverride="Ctrl+I" Text="Italic" />
+                <MenuFlyoutItem Click="Strikethrough_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+X" Text="Strikethrough" />
+                <MenuFlyoutItem Click="InlineCode_Click" KeyboardAcceleratorTextOverride="Ctrl+E" Text="Inline code" />
+                <MenuFlyoutItem Click="Link_Click" KeyboardAcceleratorTextOverride="Ctrl+K" Text="Link" />
+                <MenuFlyoutItem Click="Image_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+K" Text="Image" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutSubItem Text="Heading">
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+1" Tag="1" Text="Heading 1" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+2" Tag="2" Text="Heading 2" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+3" Tag="3" Text="Heading 3" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+4" Tag="4" Text="Heading 4" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+5" Tag="5" Text="Heading 5" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+6" Tag="6" Text="Heading 6" />
+                </MenuFlyoutSubItem>
+                <MenuFlyoutItem Click="BulletList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+8" Text="Bulleted list" />
+                <MenuFlyoutItem Click="NumberedList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+7" Text="Numbered list" />
+                <MenuFlyoutItem Click="TaskList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+9" Text="Task list" />
+                <MenuFlyoutItem Click="Quote_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+Q" Text="Quote" />
+                <MenuFlyoutItem Click="CodeBlock_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+C" Text="Code block" />
+                <MenuFlyoutItem Click="Table_Click" Text="Table" />
+            </MenuBarItem>
+
+            <MenuBarItem Title="View">
+                <ToggleMenuFlyoutItem x:Name="OutlineToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+O" Text="Outline" />
+                <ToggleMenuFlyoutItem x:Name="PreviewToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+P" Text="Preview" />
+                <ToggleMenuFlyoutItem x:Name="StatusBarToggle" Click="ViewToggle_Click" Text="Status bar" />
+                <MenuFlyoutSeparator />
+                <ToggleMenuFlyoutItem x:Name="WordWrapToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Alt+Z" Text="Word wrap" />
+                <ToggleMenuFlyoutItem x:Name="LineNumbersToggle" Click="ViewToggle_Click" Text="Line numbers" />
+                <ToggleMenuFlyoutItem x:Name="WhitespaceToggle" Click="ViewToggle_Click" Text="Show whitespace" />
+                <ToggleMenuFlyoutItem x:Name="ReadableWidthToggle" Click="ViewToggle_Click" Text="Readable line width" />
+                <ToggleMenuFlyoutItem x:Name="TypewriterToggle" Click="ViewToggle_Click" Text="Typewriter mode" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Click="ZoomIn_Click" KeyboardAcceleratorTextOverride="Ctrl+=" Text="Zoom in" />
+                <MenuFlyoutItem Click="ZoomOut_Click" KeyboardAcceleratorTextOverride="Ctrl+-" Text="Zoom out" />
+                <MenuFlyoutItem Click="ZoomReset_Click" KeyboardAcceleratorTextOverride="Ctrl+0" Text="Reset zoom" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Click="Settings_Click" KeyboardAcceleratorTextOverride="Ctrl+," Text="Settings...">
+                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Setting" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+            </MenuBarItem>
+
+            <MenuBarItem Title="Help">
+                <MenuFlyoutItem Click="MarkdownGuide_Click" Text="Markdown guide" />
+                <MenuFlyoutItem Click="About_Click" Text="About markdowny" />
+            </MenuBarItem>
+        </MenuBar>
+
+        <TabView
+            x:Name="Tabs"
+            Grid.Row="2"
+            VerticalAlignment="Stretch"
+            AddTabButtonClick="Tabs_AddTabButtonClick"
+            CanReorderTabs="True"
+            SelectionChanged="Tabs_SelectionChanged"
+            TabCloseRequested="Tabs_TabCloseRequested"
+            TabWidthMode="SizeToContent" />
+
+        <Grid
+            x:Name="StatusBar"
+            Grid.Row="3"
+            Padding="12,2"
+            ColumnSpacing="16"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="0,1,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="PositionText" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+            <TextBlock x:Name="StatsText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+            <DropDownButton x:Name="LineEndingButton" Grid.Column="3" Padding="6,0" FontSize="12" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Line endings">
+                <DropDownButton.Flyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem Click="LineEnding_Click" Tag="LF" Text="LF (Unix, macOS, git)" />
+                        <MenuFlyoutItem Click="LineEnding_Click" Tag="CRLF" Text="CRLF (Windows)" />
+                    </MenuFlyout>
+                </DropDownButton.Flyout>
+            </DropDownButton>
+            <TextBlock x:Name="EncodingText" Grid.Column="4" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+        </Grid>
+    </Grid>
+</Window>

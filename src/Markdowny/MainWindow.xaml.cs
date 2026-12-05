@@ -1,0 +1,663 @@
+using System.Text;
+using Markdowny.Core.Documents;
+using Markdowny.Core.Editing;
+using Markdowny.Core.Settings;
+using Markdowny.Views;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.Windows.Storage.Pickers;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics;
+using Windows.Storage;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace Markdowny;
+
+/// <summary>The main window: menus, document tabs, status bar, and keyboard shortcuts.</summary>
+public sealed partial class MainWindow : Window
+{
+    private readonly AppSettings _settings;
+    private bool _closeConfirmed;
+    private int _untitledCount;
+
+    public MainWindow(AppSettings settings)
+    {
+        _settings = settings;
+        InitializeComponent();
+
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
+        AppWindow.Resize(new SizeInt32(Math.Max(480, settings.WindowWidth), Math.Max(360, settings.WindowHeight)));
+        AppWindow.Closing += AppWindow_Closing;
+        Activated += MainWindow_Activated;
+
+        SyncViewToggles();
+        ApplyTheme();
+        RebuildRecentMenu();
+    }
+
+    public IEnumerable<DocumentView> Documents => Tabs.TabItems.OfType<TabViewItem>().Select(t => (DocumentView)t.Content);
+
+    public DocumentView? ActiveDocument => (Tabs.SelectedItem as TabViewItem)?.Content as DocumentView;
+
+    /// <summary>Set by the self-test so no dialog ever waits for input.</summary>
+    public bool SuppressDialogs { get; set; }
+
+    // ---------- Documents and tabs ----------
+
+    public DocumentView NewDocument()
+    {
+        _untitledCount++;
+        var view = new DocumentView(_settings, _untitledCount == 1 ? "Untitled" : $"Untitled {_untitledCount}");
+        var tab = new TabViewItem
+        {
+            Content = view,
+            IconSource = new SymbolIconSource { Symbol = Symbol.Document },
+        };
+        view.StateChanged += (_, _) => UpdateTab(tab, view);
+        view.StatusChanged += (_, _) =>
+        {
+            if (view == ActiveDocument) UpdateStatus();
+        };
+        view.AutoSaveRequested += async (_, _) =>
+        {
+            if (view.IsDirty && view.FilePath is not null) await SaveAsync(view);
+        };
+        view.LocalLinkClicked += async (_, path) => await OpenLocalLinkAsync(path);
+        view.ApplyTheme(Root.RequestedTheme);
+
+        Tabs.TabItems.Add(tab);
+        Tabs.SelectedItem = tab;
+        UpdateTab(tab, view);
+        view.Loaded += (_, _) => view.FocusEditor();
+        return view;
+    }
+
+    public async Task OpenStartupFilesAsync(IReadOnlyList<string> paths)
+    {
+        foreach (var path in paths) await OpenFileAsync(path);
+        if (Tabs.TabItems.Count == 0) NewDocument();
+    }
+
+    public async Task<DocumentView?> OpenFileAsync(string path)
+    {
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            await ShowMessageAsync("Couldn't open the file", ex.Message);
+            return null;
+        }
+
+        var existing = Tabs.TabItems.OfType<TabViewItem>()
+            .FirstOrDefault(t => string.Equals(((DocumentView)t.Content).FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            Tabs.SelectedItem = existing;
+            return (DocumentView)existing.Content;
+        }
+
+        var reused = ActiveDocument is { IsPristine: true } ? ActiveDocument : null;
+        var view = reused ?? NewDocument();
+        try
+        {
+            await view.LoadAsync(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (reused is null) RemoveTab(view);
+            _settings.RecentFiles.RemoveAll(p => string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase));
+            RebuildRecentMenu();
+            await ShowMessageAsync("Couldn't open the file", ex.Message);
+            return null;
+        }
+
+        _settings.AddRecentFile(fullPath);
+        App.SaveSettings();
+        RebuildRecentMenu();
+        UpdateStatus();
+        return view;
+    }
+
+    public async Task<bool> SaveAsync(DocumentView view, bool saveAs = false)
+    {
+        var path = view.FilePath;
+        if (saveAs || path is null)
+        {
+            var picker = new FileSavePicker(AppWindow.Id)
+            {
+                SuggestedFileName = view.FilePath is null ? view.UntitledName : Path.GetFileNameWithoutExtension(view.FilePath),
+                DefaultFileExtension = ".md",
+            };
+            picker.FileTypeChoices.Add("Markdown", [".md", ".markdown"]);
+            picker.FileTypeChoices.Add("Text", [".txt"]);
+            var result = await picker.PickSaveFileAsync();
+            if (result is null) return false;
+            path = result.Path;
+        }
+
+        try
+        {
+            await view.SaveAsync(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            await ShowMessageAsync("Couldn't save the file", ex.Message);
+            return false;
+        }
+
+        _settings.AddRecentFile(path);
+        App.SaveSettings();
+        RebuildRecentMenu();
+        UpdateStatus();
+        return true;
+    }
+
+    /// <summary>Closes a document's tab, asking to save unsaved changes. Returns false if cancelled.</summary>
+    public Task<bool> CloseDocumentAsync(DocumentView view) =>
+        CloseTabAsync(Tabs.TabItems.OfType<TabViewItem>().First(t => ReferenceEquals(t.Content, view)));
+
+    private async Task<bool> CloseTabAsync(TabViewItem tab)
+    {
+        var view = (DocumentView)tab.Content;
+        if (view.IsDirty && !await ConfirmSaveAsync(view)) return false;
+        RemoveTab(view);
+        if (Tabs.TabItems.Count == 0) NewDocument();
+        return true;
+    }
+
+    private void RemoveTab(DocumentView view)
+    {
+        var tab = Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Content, view));
+        if (tab is null) return;
+        view.Close();
+        Tabs.TabItems.Remove(tab);
+    }
+
+    /// <summary>
+    /// Markdown files linked from the preview open in a tab. Other local files are shown in
+    /// File Explorer rather than run, so a link in a document can't start a program.
+    /// </summary>
+    private async Task OpenLocalLinkAsync(string path)
+    {
+        if (File.Exists(path) && DocumentFile.IsMarkdownFile(path))
+        {
+            await OpenFileAsync(path);
+        }
+        else if (File.Exists(path) || Directory.Exists(path))
+        {
+            System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+        }
+    }
+
+    /// <summary>Asks whether to save unsaved changes. Returns false if the user cancels.</summary>
+    private async Task<bool> ConfirmSaveAsync(DocumentView view)
+    {
+        if (SuppressDialogs) return true;
+        Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().First(t => ReferenceEquals(t.Content, view));
+        var dialog = new ContentDialog
+        {
+            Title = "markdowny",
+            Content = $"Do you want to save changes to {view.DisplayName}?",
+            PrimaryButtonText = "Save",
+            SecondaryButtonText = "Don't save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+        };
+        return await dialog.ShowAsync() switch
+        {
+            ContentDialogResult.Primary => await SaveAsync(view),
+            ContentDialogResult.Secondary => true,
+            _ => false,
+        };
+    }
+
+    private void UpdateTab(TabViewItem tab, DocumentView view)
+    {
+        tab.Header = view.IsDirty ? $"{view.DisplayName} •" : view.DisplayName;
+        ToolTipService.SetToolTip(tab, view.FilePath ?? view.DisplayName);
+        if (view == ActiveDocument) UpdateTitle();
+    }
+
+    private void UpdateTitle()
+    {
+        var view = ActiveDocument;
+        if (view is null) return;
+        var name = view.IsDirty ? $"{view.DisplayName} •" : view.DisplayName;
+        Title = $"{view.DisplayName} - markdowny";
+        AppTitleBar.Subtitle = name;
+    }
+
+    private void UpdateStatus()
+    {
+        var view = ActiveDocument;
+        if (view is null) return;
+        PositionText.Text = $"Ln {view.Caret.Line + 1}, Col {view.Caret.Col + 1}";
+        var stats = view.Stats;
+        var minutes = stats.ReadingMinutes == 0 ? string.Empty : $" · {stats.ReadingMinutes} min read";
+        StatsText.Text = $"{stats.Words:N0} words · {stats.Characters:N0} characters{minutes}";
+        LineEndingButton.Content = view.LineEnding.ToString();
+        EncodingText.Text = view.Format.EncodingName;
+    }
+
+    private void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateTitle();
+        UpdateStatus();
+        ActiveDocument?.FocusEditor();
+    }
+
+    private void Tabs_AddTabButtonClick(TabView sender, object args) => NewDocument();
+
+    private async void Tabs_TabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args) =>
+        await CloseTabAsync(args.Tab);
+
+    // ---------- Window ----------
+
+    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_closeConfirmed) return;
+        args.Cancel = true;
+        foreach (var view in Documents.Where(d => d.IsDirty).ToList())
+        {
+            if (!await ConfirmSaveAsync(view)) return;
+        }
+
+        _closeConfirmed = true;
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
+        {
+            _settings.WindowWidth = AppWindow.Size.Width;
+            _settings.WindowHeight = AppWindow.Size.Height;
+        }
+        App.SaveSettings();
+        Close();
+    }
+
+    private async void MainWindow_Activated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
+    {
+        if (args.WindowActivationState != WindowActivationState.Deactivated || !_settings.AutoSave) return;
+        foreach (var view in Documents.Where(d => d.IsDirty && d.FilePath is not null).ToList())
+        {
+            await SaveAsync(view);
+        }
+    }
+
+    private void Root_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.DataView.Contains(StandardDataFormats.StorageItems)) e.AcceptedOperation = DataPackageOperation.Copy;
+    }
+
+    private async void Root_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        foreach (var item in await e.DataView.GetStorageItemsAsync())
+        {
+            if (item is IStorageFile file) await OpenFileAsync(file.Path);
+        }
+    }
+
+    // ---------- Keyboard shortcuts ----------
+
+    private void Root_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var ctrl = IsDown(VirtualKey.Control);
+        var shift = IsDown(VirtualKey.Shift);
+        var alt = IsDown(VirtualKey.Menu);
+        var action = Shortcut(ctrl, shift, alt, e.Key);
+        if (action is null) return;
+        e.Handled = true;
+        action();
+    }
+
+    private Action? Shortcut(bool ctrl, bool shift, bool alt, VirtualKey key)
+    {
+        const VirtualKey Comma = (VirtualKey)188, Plus = (VirtualKey)187, Minus = (VirtualKey)189;
+        return (ctrl, shift, alt, key) switch
+        {
+            (true, false, false, VirtualKey.N) => () => NewDocument(),
+            (true, false, false, VirtualKey.O) => () => _ = OpenWithPickerAsync(),
+            (true, false, false, VirtualKey.S) => () => _ = SaveCurrentAsync(saveAs: false),
+            (true, true, false, VirtualKey.S) => () => _ = SaveCurrentAsync(saveAs: true),
+            (true, false, false, VirtualKey.W) => () => CloseTab_Click(this, new RoutedEventArgs()),
+            (true, false, false, VirtualKey.Tab) => () => CycleTab(1),
+            (true, true, false, VirtualKey.Tab) => () => CycleTab(-1),
+            (true, false, false, VirtualKey.F) => () => ActiveDocument?.ShowFind(replace: false),
+            (true, false, false, VirtualKey.H) => () => ActiveDocument?.ShowFind(replace: true),
+            (false, false, false, VirtualKey.F3) => () => ActiveDocument?.FindNext(),
+            (false, true, false, VirtualKey.F3) => () => ActiveDocument?.FindNext(backwards: true),
+            (true, false, false, VirtualKey.G) => () => GoToLine_Click(this, new RoutedEventArgs()),
+            (true, false, false, VirtualKey.B) => () => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Bold)),
+            (true, false, false, VirtualKey.I) => () => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Italic)),
+            (true, true, false, VirtualKey.X) => () => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Strikethrough)),
+            (true, false, false, VirtualKey.E) => () => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Code)),
+            (true, false, false, VirtualKey.K) => () => Format(s => MarkdownFormatter.InsertLink(s)),
+            (true, true, false, VirtualKey.K) => () => Format(s => MarkdownFormatter.InsertLink(s, image: true)),
+            (true, false, false, >= VirtualKey.Number1 and <= VirtualKey.Number6) =>
+                () => Format(s => MarkdownFormatter.SetHeading(s, key - VirtualKey.Number0)),
+            (true, true, false, VirtualKey.Number8) => () => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.BulletList)),
+            (true, true, false, VirtualKey.Number7) => () => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.NumberedList)),
+            (true, true, false, VirtualKey.Number9) => () => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.TaskList)),
+            (true, true, false, VirtualKey.Q) => () => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.Quote)),
+            (true, true, false, VirtualKey.C) => () => Format(MarkdownFormatter.InsertCodeBlock),
+            (true, true, false, VirtualKey.O) => () => ToggleSetting(OutlineToggle),
+            (true, true, false, VirtualKey.P) => () => ToggleSetting(PreviewToggle),
+            (false, false, true, VirtualKey.Z) => () => ToggleSetting(WordWrapToggle),
+            (true, false, false, Plus or VirtualKey.Add) => () => Zoom(10),
+            (true, false, false, Minus or VirtualKey.Subtract) => () => Zoom(-10),
+            (true, false, false, VirtualKey.Number0) => () => Zoom(0),
+            (true, false, false, Comma) => () => Settings_Click(this, new RoutedEventArgs()),
+            _ => null,
+        };
+    }
+
+    private static bool IsDown(VirtualKey key) =>
+        InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+
+    private void CycleTab(int step)
+    {
+        var count = Tabs.TabItems.Count;
+        if (count < 2) return;
+        Tabs.SelectedIndex = (Tabs.SelectedIndex + step + count) % count;
+    }
+
+    private void Format(Func<EditorState, LineEdit?> command)
+    {
+        if (ActiveDocument is not { } view) return;
+        view.Run(command);
+        view.FocusEditor();
+    }
+
+    private void Zoom(int step)
+    {
+        if (ActiveDocument is not { } view) return;
+        view.TextEditor.ZoomFactor = step == 0 ? 100 : Math.Clamp(view.TextEditor.ZoomFactor + step, 40, 400);
+    }
+
+    // ---------- Menu: File ----------
+
+    private void New_Click(object sender, RoutedEventArgs e) => NewDocument();
+
+    private async void Open_Click(object sender, RoutedEventArgs e) => await OpenWithPickerAsync();
+
+    private async Task OpenWithPickerAsync()
+    {
+        var picker = new FileOpenPicker(AppWindow.Id);
+        foreach (var extension in DocumentFile.MarkdownExtensions) picker.FileTypeFilter.Add(extension);
+        picker.FileTypeFilter.Add("*");
+        var files = await picker.PickMultipleFilesAsync();
+        if (files is null) return;
+        foreach (var file in files) await OpenFileAsync(file.Path);
+    }
+
+    private async void Save_Click(object sender, RoutedEventArgs e) => await SaveCurrentAsync(saveAs: false);
+
+    private async void SaveAs_Click(object sender, RoutedEventArgs e) => await SaveCurrentAsync(saveAs: true);
+
+    private async Task SaveCurrentAsync(bool saveAs)
+    {
+        if (ActiveDocument is { } view) await SaveAsync(view, saveAs);
+    }
+
+    private async void SaveAll_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var view in Documents.Where(d => d.IsDirty).ToList())
+        {
+            if (!await SaveAsync(view)) return;
+        }
+    }
+
+    private async void ExportHtml_Click(object sender, RoutedEventArgs e)
+    {
+        if (ActiveDocument is not { } view) return;
+        var picker = new FileSavePicker(AppWindow.Id)
+        {
+            SuggestedFileName = Path.GetFileNameWithoutExtension(view.DisplayName),
+            DefaultFileExtension = ".html",
+        };
+        picker.FileTypeChoices.Add("HTML", [".html"]);
+        var result = await picker.PickSaveFileAsync();
+        if (result is null) return;
+        try
+        {
+            await File.WriteAllTextAsync(result.Path, view.BuildExportHtml(), new UTF8Encoding(false));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            await ShowMessageAsync("Couldn't export", ex.Message);
+        }
+    }
+
+    private async void CloseTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (Tabs.SelectedItem is TabViewItem tab) await CloseTabAsync(tab);
+    }
+
+    private void Exit_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void RebuildRecentMenu()
+    {
+        RecentMenu.Items.Clear();
+        foreach (var path in _settings.RecentFiles)
+        {
+            var item = new MenuFlyoutItem { Text = path };
+            item.Click += async (_, _) => await OpenFileAsync(path);
+            RecentMenu.Items.Add(item);
+        }
+
+        if (_settings.RecentFiles.Count == 0)
+        {
+            RecentMenu.Items.Add(new MenuFlyoutItem { Text = "No recent files", IsEnabled = false });
+            return;
+        }
+
+        RecentMenu.Items.Add(new MenuFlyoutSeparator());
+        var clear = new MenuFlyoutItem { Text = "Clear recent files" };
+        clear.Click += (_, _) =>
+        {
+            _settings.RecentFiles.Clear();
+            App.SaveSettings();
+            RebuildRecentMenu();
+        };
+        RecentMenu.Items.Add(clear);
+    }
+
+    // ---------- Menu: Edit ----------
+
+    private void Undo_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.Undo();
+
+    private void Redo_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.Redo();
+
+    private void Cut_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.Cut();
+
+    private void Copy_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.Copy();
+
+    private void Paste_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.Paste();
+
+    private void SelectAll_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.SelectAll();
+
+    private void Find_Click(object sender, RoutedEventArgs e) => ActiveDocument?.ShowFind(replace: false);
+
+    private void Replace_Click(object sender, RoutedEventArgs e) => ActiveDocument?.ShowFind(replace: true);
+
+    private void FindNext_Click(object sender, RoutedEventArgs e) => ActiveDocument?.FindNext();
+
+    private void FindPrevious_Click(object sender, RoutedEventArgs e) => ActiveDocument?.FindNext(backwards: true);
+
+    private async void GoToLine_Click(object sender, RoutedEventArgs e)
+    {
+        if (ActiveDocument is not { } view) return;
+        var box = new NumberBox
+        {
+            Header = $"Line number (1 - {view.TextEditor.NumberOfLines})",
+            Minimum = 1,
+            Maximum = view.TextEditor.NumberOfLines,
+            Value = view.Caret.Line + 1,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden,
+        };
+        var dialog = new ContentDialog
+        {
+            Title = "Go to line",
+            Content = box,
+            PrimaryButtonText = "Go",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !double.IsNaN(box.Value))
+        {
+            view.GoToLine((int)box.Value - 1);
+        }
+    }
+
+    // ---------- Menu: Format ----------
+
+    private void Bold_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Bold));
+
+    private void Italic_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Italic));
+
+    private void Strikethrough_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Strikethrough));
+
+    private void InlineCode_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Code));
+
+    private void Link_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.InsertLink(s));
+
+    private void Image_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.InsertLink(s, image: true));
+
+    private void Heading_Click(object sender, RoutedEventArgs e)
+    {
+        var level = int.Parse((string)((FrameworkElement)sender).Tag, System.Globalization.CultureInfo.InvariantCulture);
+        Format(s => MarkdownFormatter.SetHeading(s, level));
+    }
+
+    private void BulletList_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.BulletList));
+
+    private void NumberedList_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.NumberedList));
+
+    private void TaskList_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.TaskList));
+
+    private void Quote_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.Quote));
+
+    private void CodeBlock_Click(object sender, RoutedEventArgs e) => Format(MarkdownFormatter.InsertCodeBlock);
+
+    private void Table_Click(object sender, RoutedEventArgs e) => Format(MarkdownFormatter.InsertTable);
+
+    // ---------- Menu: View ----------
+
+    private void SyncViewToggles()
+    {
+        OutlineToggle.IsChecked = _settings.ShowOutline;
+        PreviewToggle.IsChecked = _settings.ShowPreview;
+        StatusBarToggle.IsChecked = _settings.ShowStatusBar;
+        WordWrapToggle.IsChecked = _settings.WordWrap;
+        LineNumbersToggle.IsChecked = _settings.ShowLineNumbers;
+        WhitespaceToggle.IsChecked = _settings.ShowWhitespace;
+        ReadableWidthToggle.IsChecked = _settings.ReadableLineWidth;
+        TypewriterToggle.IsChecked = _settings.TypewriterMode;
+        StatusBar.Visibility = _settings.ShowStatusBar ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ToggleSetting(ToggleMenuFlyoutItem toggle)
+    {
+        toggle.IsChecked = !toggle.IsChecked;
+        ViewToggle_Click(toggle, new RoutedEventArgs());
+    }
+
+    private void ViewToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.ShowOutline = OutlineToggle.IsChecked;
+        _settings.ShowPreview = PreviewToggle.IsChecked;
+        _settings.ShowStatusBar = StatusBarToggle.IsChecked;
+        _settings.WordWrap = WordWrapToggle.IsChecked;
+        _settings.ShowLineNumbers = LineNumbersToggle.IsChecked;
+        _settings.ShowWhitespace = WhitespaceToggle.IsChecked;
+        _settings.ReadableLineWidth = ReadableWidthToggle.IsChecked;
+        _settings.TypewriterMode = TypewriterToggle.IsChecked;
+        ApplySettingsToAll();
+    }
+
+    public void ApplySettingsToAll()
+    {
+        SyncViewToggles();
+        ApplyTheme();
+        foreach (var view in Documents) view.ApplySettings(_settings);
+        App.SaveSettings();
+    }
+
+    private void ApplyTheme()
+    {
+        var theme = _settings.Theme switch
+        {
+            AppTheme.Light => ElementTheme.Light,
+            AppTheme.Dark => ElementTheme.Dark,
+            _ => ElementTheme.Default,
+        };
+        Root.RequestedTheme = theme;
+        AppWindow.TitleBar.PreferredTheme = theme switch
+        {
+            ElementTheme.Light => TitleBarTheme.Light,
+            ElementTheme.Dark => TitleBarTheme.Dark,
+            _ => TitleBarTheme.UseDefaultAppMode,
+        };
+        foreach (var view in Documents) view.ApplyTheme(theme);
+    }
+
+    private void ZoomIn_Click(object sender, RoutedEventArgs e) => Zoom(10);
+
+    private void ZoomOut_Click(object sender, RoutedEventArgs e) => Zoom(-10);
+
+    private void ZoomReset_Click(object sender, RoutedEventArgs e) => Zoom(0);
+
+    private async void Settings_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SettingsDialog(_settings) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            dialog.ApplyTo(_settings);
+            ApplySettingsToAll();
+        }
+    }
+
+    private void LineEnding_Click(object sender, RoutedEventArgs e)
+    {
+        if (ActiveDocument is not { } view) return;
+        view.SetLineEnding(Enum.Parse<LineEndingKind>((string)((FrameworkElement)sender).Tag));
+        UpdateStatus();
+    }
+
+    // ---------- Menu: Help ----------
+
+    private void MarkdownGuide_Click(object sender, RoutedEventArgs e) =>
+        _ = Launcher.LaunchUriAsync(new Uri("https://commonmark.org/help/"));
+
+    private async void About_Click(object sender, RoutedEventArgs e)
+    {
+        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+        await ShowMessageAsync("About markdowny",
+            $"markdowny {version}\n\nA fast, editor-first Markdown app for Windows, inspired by MarkEdit.\nOpen source under the MIT License.");
+    }
+
+    private async Task ShowMessageAsync(string title, string message)
+    {
+        if (SuppressDialogs) return;
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK",
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+        };
+        await dialog.ShowAsync();
+    }
+}

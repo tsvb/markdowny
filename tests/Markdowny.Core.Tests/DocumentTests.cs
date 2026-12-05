@@ -1,0 +1,135 @@
+using System.Text;
+using Markdowny.Core.Documents;
+using Markdowny.Core.Markdown;
+using Markdowny.Core.Settings;
+
+namespace Markdowny.Core.Tests;
+
+public class TextFileCodecTests
+{
+    [Theory]
+    [InlineData(new byte[] { 0xEF, 0xBB, 0xBF, (byte)'h', (byte)'i', 13, 10, (byte)'x' }, "UTF-8 with BOM", LineEndingKind.CRLF)]
+    [InlineData(new byte[] { (byte)'h', (byte)'i', 10, (byte)'x', 10 }, "UTF-8", LineEndingKind.LF)]
+    [InlineData(new byte[] { 0xFF, 0xFE, (byte)'h', 0, 13, 0, 10, 0 }, "UTF-16 LE", LineEndingKind.CRLF)]
+    [InlineData(new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9, 13, 10 }, "windows-1252", LineEndingKind.CRLF)]
+    public void Round_trips_bytes_exactly(byte[] bytes, string encodingName, LineEndingKind ending)
+    {
+        var (text, format) = TextFileCodec.Decode(bytes);
+        Assert.Equal(encodingName, format.EncodingName);
+        Assert.Equal(ending, format.LineEnding);
+        Assert.Equal(bytes, TextFileCodec.Encode(text, format));
+    }
+
+    [Fact]
+    public void Invalid_utf8_falls_back_to_windows_1252() =>
+        Assert.Equal("café\r\n", TextFileCodec.Decode(new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9, 13, 10 }).Text);
+
+    [Fact]
+    public void Detects_mixed_line_endings()
+    {
+        var (ending, mixed) = TextFileCodec.DetectLineEnding("a\r\nb\r\nc\nd", LineEndingKind.LF);
+        Assert.Equal(LineEndingKind.CRLF, ending);
+        Assert.True(mixed);
+        Assert.Equal((LineEndingKind.CR, false), TextFileCodec.DetectLineEnding("a", LineEndingKind.CR));
+    }
+
+    [Fact]
+    public async Task Document_file_round_trip_on_disk()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"markdowny-test-{Guid.NewGuid():N}.md");
+        try
+        {
+            var original = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("# Tïtle\r\n\r\n- item\r\n")).ToArray();
+            await File.WriteAllBytesAsync(path, original);
+            var (text, format) = await DocumentFile.ReadAsync(path);
+            await DocumentFile.WriteAsync(path, text, format);
+            Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}
+
+public class MarkdownRendererTests
+{
+    [Fact]
+    public void Renders_gfm()
+    {
+        var html = MarkdownRenderer.ToHtml("# T\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n\n~~old~~\n");
+        Assert.Contains("<table>", html);
+        Assert.Contains("type=\"checkbox\"", html);
+        Assert.Contains("<del>old</del>", html);
+    }
+
+    [Fact]
+    public void Outline_lists_headings_with_lines_and_ids()
+    {
+        var outline = MarkdownRenderer.BuildOutline("---\ntitle: x\n---\n# Intro\ntext\n\n```\n# not a heading\n```\n## Getting `started`\nSetext\n---\n");
+        Assert.Collection(outline,
+            h => Assert.Equal((1, "Intro", 3, "intro"), (h.Level, h.Title, h.Line, h.Id)),
+            h => Assert.Equal((2, "Getting started", 9, "getting-started"), (h.Level, h.Title, h.Line, h.Id)),
+            h => Assert.Equal((2, "Setext", 10), (h.Level, h.Title, h.Line)));
+    }
+
+    [Fact]
+    public void Page_has_csp_unless_exported()
+    {
+        Assert.Contains("Content-Security-Policy", MarkdownRenderer.BuildPage("<p>x</p>", "t", "", "https://doc.markdowny/"));
+        Assert.DoesNotContain("Content-Security-Policy", MarkdownRenderer.BuildPage("<p>x</p>", "t", "", forExport: true));
+    }
+
+    [Fact]
+    public void Stats_count_words_characters_lines()
+    {
+        var stats = DocumentStats.Compute("Hello **world**\r\n\r\nthree words here");
+        Assert.Equal(5, stats.Words);
+        Assert.Equal(3, stats.Lines);
+        Assert.Equal(31, stats.Characters);
+        Assert.Equal(1, stats.ReadingMinutes);
+    }
+}
+
+public class SettingsTests
+{
+    [Fact]
+    public void Saves_and_loads_settings_and_recent_files()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"markdowny-settings-{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new SettingsStore(path);
+            var settings = new AppSettings { Theme = AppTheme.Dark, FontSize = 18 };
+            for (var i = 0; i < 12; i++) settings.AddRecentFile($"C:\\f{i}.md");
+            settings.AddRecentFile("c:\\F3.md");
+            store.Save(settings);
+
+            var loaded = store.Load();
+            Assert.Equal(AppTheme.Dark, loaded.Theme);
+            Assert.Equal(18, loaded.FontSize);
+            Assert.Equal(AppSettings.MaxRecentFiles, loaded.RecentFiles.Count);
+            Assert.Equal("c:\\F3.md", loaded.RecentFiles[0]);
+            Assert.Single(loaded.RecentFiles, p => p.Equals("c:\\f3.md", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Corrupt_settings_fall_back_to_defaults()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"markdowny-settings-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, "{ not json");
+        try
+        {
+            Assert.Equal(AppTheme.System, new SettingsStore(path).Load().Theme);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

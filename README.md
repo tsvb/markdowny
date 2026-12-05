@@ -1,0 +1,108 @@
+# markdowny
+
+A fast, lightweight, editor-first Markdown app for Windows, inspired by
+[MarkEdit](https://github.com/MarkEdit-app/MarkEdit) for macOS. Open source under the MIT License.
+
+markdowny is a native Windows app built with WinUI 3 and the Windows App SDK. You edit
+Markdown as text with syntax highlighting and keyboard-driven formatting; an outline and a
+rendered preview are there when you want them.
+
+> markdowny is an independent project and is not affiliated with MarkEdit.
+
+## Features
+
+- **Markdown editing**: syntax highlighting, formatting shortcuts, smart lists (Enter continues
+  a list or quote, Tab and Shift+Tab indent items), wrap a selection in `*`, `_`, `` ` `` or brackets.
+- **Tabs**, recent files, drag and drop, and opening files from the command line.
+- **Keeps your files as they were**: encoding, byte order mark, and line endings (LF or CRLF)
+  are detected on open and written back unchanged. New files are UTF-8 with LF endings; switch
+  endings from the status bar.
+- **Find and replace** with match case and whole word.
+- **Outline** of the document's headings; click a heading to jump to it.
+- **Preview** (optional) rendered with GitHub-flavored Markdown: tables, task lists, footnotes,
+  front matter. Local images load from the document's folder; scripts in documents are blocked;
+  links open in your browser. **Export as HTML.**
+- **View options**: light, dark, or follow Windows; Mica window; font and size; word wrap; line
+  numbers; visible whitespace; readable line width; typewriter mode; zoom.
+- **Status bar**: line and column, words, characters, reading time, line endings, encoding.
+- **Auto-save** (optional) and reload when a file changes on disk.
+
+## Install
+
+Download the zip for your PC (x64 or ARM64) from the
+[Releases](../../releases) page, extract it anywhere, and run `Markdowny.exe`.
+Nothing else needs to be installed: the app carries its own .NET and Windows App SDK runtime.
+
+Requirements: Windows 10 version 2004 (build 19041) or later, or Windows 11. The preview uses the
+Microsoft Edge WebView2 Runtime, which is part of Windows 11 and installed on almost all
+Windows 10 PCs; if it's missing, the editor still works and the preview shows a link to
+[install it](https://go.microsoft.com/fwlink/p/?LinkId=2124703).
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| New, open, save, save as | Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S |
+| Close tab, next/previous tab | Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab |
+| Bold, italic, strikethrough, inline code | Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E |
+| Link, image | Ctrl+K, Ctrl+Shift+K |
+| Heading 1 to 6 (again to remove) | Ctrl+1 to Ctrl+6 |
+| Bulleted, numbered, task list, quote | Ctrl+Shift+8, Ctrl+Shift+7, Ctrl+Shift+9, Ctrl+Shift+Q |
+| Code block | Ctrl+Shift+C |
+| Find, replace, next, previous | Ctrl+F, Ctrl+H, F3, Shift+F3 |
+| Go to line | Ctrl+G |
+| Outline, preview, word wrap | Ctrl+Shift+O, Ctrl+Shift+P, Alt+Z |
+| Zoom in, out, reset | Ctrl+=, Ctrl+-, Ctrl+0 |
+| Settings | Ctrl+, |
+
+## Build from source
+
+The only prerequisite is the [.NET 10 SDK](https://dotnet.microsoft.com/download) on Windows.
+Visual Studio is optional; the Windows App SDK and Windows SDK build tools come from NuGet.
+
+```powershell
+git clone <this repository>
+cd markdowny
+dotnet build
+dotnet test
+dotnet run --project src/Markdowny -- samples/showcase.md
+```
+
+Publish a self-contained build (a folder you can zip and copy anywhere):
+
+```powershell
+dotnet publish src/Markdowny -c Release -p:Platform=x64     # or -p:Platform=ARM64
+```
+
+Check a build end to end. This starts the app, opens and saves files, runs editing commands,
+and renders the preview, then exits with 0 when every check passes:
+
+```powershell
+.\Markdowny.exe --self-test "$env:TEMP\markdowny-self-test.log"
+```
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src/Markdowny.Core` | UI-free logic: formatting commands, list continuation, file encoding and line endings, Markdown rendering (Markdig), outline, statistics, settings. |
+| `src/Markdowny` | The WinUI 3 app: window, tabs, menus, editor host ([TextControlBox](https://github.com/FrozenAssassine/TextControlBox-WinUI)), preview (WebView2), self-test. |
+| `tests/Markdowny.Core.Tests` | xUnit tests for the core library. |
+| `samples/` | Documents for trying features. |
+
+Settings, the WebView2 profile, and crash logs are stored in `%LOCALAPPDATA%\markdowny`.
+
+## Ideas for later
+
+- Variable heading sizes in the editor, as MarkEdit does
+- Editor color themes (GitHub, Solarized, Dracula)
+- Scripts and plugins, spell check, PDF export
+- File associations and an installer or Microsoft Store package
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)

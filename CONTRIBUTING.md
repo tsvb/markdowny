@@ -1,0 +1,27 @@
+# Contributing to markdowny
+
+Thanks for helping. Bug reports, ideas, and pull requests are welcome.
+
+## Getting started
+
+1. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download) on Windows.
+2. Build and test: `dotnet build` and `dotnet test` from the repository root.
+3. Run: `dotnet run --project src/Markdowny -- samples/showcase.md`.
+
+## Where code goes
+
+- Editing behavior (formatting commands, list handling), file encoding, Markdown rendering,
+  and settings belong in `src/Markdowny.Core`, which has no UI dependencies. Add xUnit tests in
+  `tests/Markdowny.Core.Tests` for every change there; the tests describe text with a `|` caret
+  or a `[selection]`, which keeps them readable.
+- `src/Markdowny` holds the WinUI 3 app. Keep code-behind thin: translate UI events into calls
+  to the core library.
+- Behavior that needs the real window (file round-trips, WebView2 preview) is covered by the
+  self-test in `src/Markdowny/Services/SelfTest.cs`. Extend it when you change those areas, and
+  run it with `Markdowny.exe --self-test <log path>`.
+
+## Pull requests
+
+- Keep each pull request focused on one change and describe how you tested it.
+- `dotnet build` must pass with no warnings (warnings are errors) and all tests must pass.
+- CI runs the unit tests and the UI self-test on Windows.

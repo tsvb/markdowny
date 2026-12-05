@@ -1,0 +1,13 @@
+# Store text with LF in the repository; Git converts to the platform's line endings on checkout.
+* text=auto
+
+*.cs text diff=csharp
+*.xaml text
+*.csproj text
+*.props text
+*.slnx text
+*.md text
+*.yml text
+
+*.ico binary
+*.png binary

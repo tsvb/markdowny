@@ -1,0 +1,544 @@
+using System.Security.Cryptography;
+using Markdowny.Core.Documents;
+using Markdowny.Core.Editing;
+using Markdowny.Core.Markdown;
+using Markdowny.Core.Settings;
+using Markdowny.Editor;
+using Markdowny.Services;
+using Microsoft.UI.Input;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using TextControlBoxNS;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace Markdowny.Views;
+
+/// <summary>A row in the outline pane.</summary>
+public sealed record OutlineRow(string Title, int Line, string? Id, Thickness Indent, Windows.UI.Text.FontWeight Weight);
+
+/// <summary>One open document: the editor plus its optional outline, preview, and find bar.</summary>
+public sealed partial class DocumentView : UserControl
+{
+    private readonly DispatcherTimer _analysisTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
+    private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _diskCheckTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly PreviewHost _preview;
+    private AppSettings _settings;
+    private string _savedText = string.Empty;
+    private byte[]? _savedHash;
+    private FileSystemWatcher? _watcher;
+    private IReadOnlyList<OutlineItem> _outline = [];
+    private string? _lastSyncedHeading;
+    private bool _isDirty;
+    private int _caretLine;
+    private bool _closed;
+
+    public DocumentView(AppSettings settings, string untitledName)
+    {
+        _settings = settings;
+        UntitledName = untitledName;
+        InitializeComponent();
+        _preview = new PreviewHost(PreviewView);
+
+        Editor.SelectSyntaxHighlightingById(SyntaxHighlightID.Markdown);
+        Editor.EnableSyntaxHighlighting = true;
+
+        // Typing one of these with text selected wraps the selection (e.g. select a word, type *).
+        if (Editor.SyntaxHighlighting is { } language)
+        {
+            language.AutoPairingPair = [new("*"), new("_"), new("`"), new("~"), new("\""), new("(", ")"), new("[", "]")];
+        }
+        Editor.DoAutoPairing = true;
+        Editor.AutoPairOnlyOnSelection = true;
+        Editor.ControlW_SelectWord = false;
+        Editor.UndoBatching = true;
+        Editor.LineEnding = EditorAdapter.FromKind(Format.LineEnding);
+
+        Editor.TextChanged += _ => OnTextChanged();
+        Editor.SelectionChanged += (_, _) => OnSelectionChanged();
+        _preview.LocalLinkClicked += (_, path) => LocalLinkClicked?.Invoke(this, path);
+        Editor.PreviewKeyDown += Editor_PreviewKeyDown;
+
+        _analysisTimer.Tick += (_, _) => { _analysisTimer.Stop(); Analyze(); };
+        _autoSaveTimer.Tick += (_, _) => { _autoSaveTimer.Stop(); AutoSaveRequested?.Invoke(this, EventArgs.Empty); };
+        _diskCheckTimer.Tick += async (_, _) => { _diskCheckTimer.Stop(); await CheckDiskAsync(); };
+
+        ApplySettings(settings);
+    }
+
+    /// <summary>Title, path, or dirty state changed.</summary>
+    public event EventHandler? StateChanged;
+
+    /// <summary>Caret position or document statistics changed.</summary>
+    public event EventHandler? StatusChanged;
+
+    /// <summary>Auto-save is on and the user paused typing.</summary>
+    public event EventHandler? AutoSaveRequested;
+
+    /// <summary>A link in the preview points to a local file (path).</summary>
+    public event EventHandler<string>? LocalLinkClicked;
+
+    public string UntitledName { get; }
+    public string? FilePath { get; private set; }
+    public TextFormat Format { get; private set; } = TextFormat.Default;
+    public DocumentStats Stats { get; private set; }
+    /// <summary>
+    /// The 0-based caret, read from the control: its SelectionChanged event reports a 1-based
+    /// column and is not raised for programmatic moves.
+    /// </summary>
+    public TextPos Caret => new(Editor.CursorPosition.LineNumber, Editor.CursorPosition.CharacterPosition);
+    public TextControlBox TextEditor => Editor;
+    public PreviewHost Preview => _preview;
+    public IReadOnlyList<OutlineItem> Outline => _outline;
+
+    public string DisplayName => FilePath is null ? UntitledName : Path.GetFileName(FilePath);
+
+    public bool IsDirty
+    {
+        get => _isDirty;
+        private set
+        {
+            if (_isDirty == value) return;
+            _isDirty = value;
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>A new, empty, unchanged document can be replaced when a file is opened.</summary>
+    public bool IsPristine => FilePath is null && !IsDirty && Editor.CharacterCount() == 0;
+
+    public LineEndingKind LineEnding => EditorAdapter.ToKind(Editor.LineEnding);
+
+    public string GetText() => Editor.GetText();
+
+    // ---------- Files ----------
+
+    public async Task LoadAsync(string path)
+    {
+        var bytes = await File.ReadAllBytesAsync(path);
+        var (text, format) = TextFileCodec.Decode(bytes);
+        Editor.LoadText(text, autodetectTabsSpaces: true);
+        Editor.LineEnding = EditorAdapter.FromKind(format.LineEnding);
+        Editor.SetCursorPosition(0, 0);
+        FilePath = Path.GetFullPath(path);
+        Format = format;
+        _savedText = Editor.GetText();
+        _savedHash = SHA256.HashData(bytes);
+        _isDirty = false;
+        ChangedOnDiskBar.IsOpen = false;
+        _preview.SetDocumentPath(FilePath);
+        StartWatching();
+        Analyze();
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public async Task SaveAsync(string path)
+    {
+        var text = Editor.GetText();
+        var format = Format with { LineEnding = LineEnding, HadMixedLineEndings = false };
+        var bytes = TextFileCodec.Encode(text, format);
+        _savedHash = SHA256.HashData(bytes);
+        await File.WriteAllBytesAsync(path, bytes);
+
+        var pathChanged = !string.Equals(FilePath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
+        FilePath = Path.GetFullPath(path);
+        Format = format;
+        _savedText = text;
+        _isDirty = Editor.GetText() != _savedText;
+        ChangedOnDiskBar.IsOpen = false;
+        if (pathChanged)
+        {
+            _preview.SetDocumentPath(FilePath);
+            StartWatching();
+        }
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetLineEnding(LineEndingKind ending)
+    {
+        if (LineEnding == ending) return;
+        Editor.LineEnding = EditorAdapter.FromKind(ending);
+        Format = Format with { LineEnding = ending };
+        _isDirty = FilePath is not null || Editor.CharacterCount() > 0;
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public string BuildExportHtml() =>
+        MarkdownRenderer.BuildPage(MarkdownRenderer.ToHtml(Editor.GetText()), Path.GetFileNameWithoutExtension(DisplayName), PreviewHost.Css, forExport: true);
+
+    private void StartWatching()
+    {
+        StopWatching();
+        if (FilePath is null) return;
+        try
+        {
+            _watcher = new FileSystemWatcher(Path.GetDirectoryName(FilePath)!, Path.GetFileName(FilePath))
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+            };
+            _watcher.Changed += OnFileChangedOnDisk;
+            _watcher.Created += OnFileChangedOnDisk;
+            _watcher.Renamed += OnFileChangedOnDisk;
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or PlatformNotSupportedException)
+        {
+            _watcher = null; // Some network or virtual folders cannot be watched.
+        }
+    }
+
+    private void StopWatching()
+    {
+        _watcher?.Dispose();
+        _watcher = null;
+    }
+
+    /// <summary>Releases the file watcher, editor, and preview when the tab is closed for good.</summary>
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        Editor.IsEnabled = false;
+        StopWatching();
+        _analysisTimer.Stop();
+        _autoSaveTimer.Stop();
+        _diskCheckTimer.Stop();
+
+        // TextControlBox still handles focus events after Unload(), so release the editor and
+        // preview only once the view has left the visual tree and can no longer get focus.
+        void Release()
+        {
+            Editor.Unload();
+            PreviewView.Close();
+        }
+        if (!IsLoaded)
+        {
+            Release();
+            return;
+        }
+        Unloaded += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Release);
+    }
+
+    private void OnFileChangedOnDisk(object sender, FileSystemEventArgs e) =>
+        DispatcherQueue.TryEnqueue(() => { _diskCheckTimer.Stop(); _diskCheckTimer.Start(); });
+
+    private async Task CheckDiskAsync()
+    {
+        if (FilePath is null || !File.Exists(FilePath)) return;
+        byte[] bytes;
+        try
+        {
+            bytes = await File.ReadAllBytesAsync(FilePath);
+        }
+        catch (IOException)
+        {
+            _diskCheckTimer.Start(); // Still being written; try again shortly.
+            return;
+        }
+
+        if (_savedHash is not null && SHA256.HashData(bytes).AsSpan().SequenceEqual(_savedHash)) return;
+
+        if (!IsDirty)
+        {
+            await ReloadKeepingPositionAsync();
+        }
+        else
+        {
+            ChangedOnDiskBar.IsOpen = true;
+        }
+    }
+
+    private async Task ReloadKeepingPositionAsync()
+    {
+        if (FilePath is null) return;
+        var line = Caret.Line;
+        await LoadAsync(FilePath);
+        var target = Math.Min(line, Editor.NumberOfLines - 1);
+        Editor.SetCursorPosition(target, 0);
+        Editor.ScrollLineIntoView(target);
+    }
+
+    private async void ReloadFromDisk_Click(object sender, RoutedEventArgs e)
+    {
+        ChangedOnDiskBar.IsOpen = false;
+        await ReloadKeepingPositionAsync();
+    }
+
+    // ---------- Settings ----------
+
+    public void ApplySettings(AppSettings settings)
+    {
+        _settings = settings;
+        Editor.FontFamily = new FontFamily(settings.FontFamily);
+        Editor.FontSize = (int)Math.Round(settings.FontSize);
+        Editor.WordWrap = settings.WordWrap;
+        Editor.ShowLineNumbers = settings.ShowLineNumbers;
+        Editor.ShowWhitespaceCharacters = settings.ShowWhitespace;
+        Editor.ShowLineHighlighter = settings.HighlightCurrentLine;
+        Editor.UseSpacesInsteadTabs = settings.UseSpacesForTabs;
+        Editor.NumberOfSpacesForTab = settings.TabSize;
+
+        // About 90 characters per line, plus room for line numbers.
+        EditorHost.MaxWidth = settings.ReadableLineWidth ? (settings.FontSize * 0.6 * 90) + 120 : double.PositiveInfinity;
+
+        OutlineColumn.Width = settings.ShowOutline ? new GridLength(240) : new GridLength(0);
+        OutlineList.Visibility = settings.ShowOutline ? Visibility.Visible : Visibility.Collapsed;
+
+        PreviewColumn.Width = settings.ShowPreview ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        PreviewBorder.Visibility = settings.ShowPreview ? Visibility.Visible : Visibility.Collapsed;
+        if (settings.ShowPreview) _ = RefreshPreviewAsync();
+
+        _analysisTimer.Stop();
+        _analysisTimer.Start();
+    }
+
+    public void ApplyTheme(ElementTheme theme)
+    {
+        RequestedTheme = theme;
+        Editor.RequestedTheme = theme;
+        _preview.SetColorScheme(theme);
+    }
+
+    private async Task RefreshPreviewAsync()
+    {
+        try
+        {
+            await _preview.EnsureInitializedAsync();
+            _preview.SetColorScheme(RequestedTheme);
+            _preview.SetDocumentPath(FilePath);
+            await _preview.RenderAsync(Editor.GetText());
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or FileNotFoundException)
+        {
+            // WebView2 runtime missing: the editor keeps working without a preview.
+            PreviewBorder.Child = new TextBlock
+            {
+                Margin = new Thickness(16),
+                TextWrapping = TextWrapping.Wrap,
+                Text = "The preview needs the Microsoft Edge WebView2 Runtime. Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and restart markdowny.",
+            };
+        }
+    }
+
+    // ---------- Editing ----------
+
+    /// <summary>Runs a formatting command on the current selection.</summary>
+    public bool Run(Func<EditorState, LineEdit?> command)
+    {
+        if (Editor.IsReadOnly) return false;
+        var edit = command(EditorAdapter.GetState(Editor));
+        if (edit is null) return false;
+        EditorAdapter.Apply(Editor, edit);
+        OnSelectionChanged();
+        return true;
+    }
+
+    public void FocusEditor()
+    {
+        if (!_closed) Editor.Focus(FocusState.Programmatic);
+    }
+
+    private void Editor_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var ctrl = IsDown(VirtualKey.Control);
+        var alt = IsDown(VirtualKey.Menu);
+        var shift = IsDown(VirtualKey.Shift);
+        if (ctrl || alt) return;
+
+        e.Handled = e.Key switch
+        {
+            VirtualKey.Enter when !shift => Run(ListContinuation.OnEnter),
+            VirtualKey.Tab => Run(state => ListContinuation.OnTab(state, outdent: shift)),
+            _ => false,
+        };
+    }
+
+    private static bool IsDown(VirtualKey key) =>
+        InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+
+    private void OnTextChanged()
+    {
+        IsDirty = true;
+        _analysisTimer.Stop();
+        _analysisTimer.Start();
+        if (_settings.AutoSave && FilePath is not null)
+        {
+            _autoSaveTimer.Stop();
+            _autoSaveTimer.Start();
+        }
+    }
+
+    private void OnSelectionChanged()
+    {
+        var line = Caret.Line;
+        var lineChanged = line != _caretLine;
+        _caretLine = line;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+        if (lineChanged && _settings.TypewriterMode) Editor.ScrollLineToCenter(line);
+        if (lineChanged && _settings.ShowPreview) _ = SyncPreviewScrollAsync();
+    }
+
+    /// <summary>Recomputes statistics, dirty state, outline, and preview after edits pause.</summary>
+    private void Analyze()
+    {
+        var text = Editor.GetText();
+        Stats = DocumentStats.Compute(text);
+        IsDirty = text != _savedText;
+
+        if (_settings.ShowOutline || _settings.ShowPreview)
+        {
+            _outline = MarkdownRenderer.BuildOutline(text);
+            UpdateOutlineList();
+        }
+        if (_settings.ShowPreview) _ = RefreshPreviewAsync();
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateOutlineList()
+    {
+        if (!_settings.ShowOutline) return;
+        var minLevel = _outline.Count == 0 ? 1 : _outline.Min(h => h.Level);
+        OutlineList.ItemsSource = _outline
+            .Select(h => new OutlineRow(
+                h.Title.Length == 0 ? "(untitled)" : h.Title,
+                h.Line,
+                h.Id,
+                new Thickness(4 + ((h.Level - minLevel) * 14), 0, 0, 0),
+                h.Level == minLevel ? FontWeights.SemiBold : FontWeights.Normal))
+            .ToList();
+    }
+
+    private void OutlineList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not OutlineRow row) return;
+        GoToLine(row.Line);
+    }
+
+    public void GoToLine(int line)
+    {
+        line = Math.Clamp(line, 0, Editor.NumberOfLines - 1);
+        Editor.SetCursorPosition(line, 0);
+        Editor.ScrollLineToCenter(line);
+        OnSelectionChanged();
+        FocusEditor();
+    }
+
+    private async Task SyncPreviewScrollAsync()
+    {
+        var heading = _outline.LastOrDefault(h => h.Line <= Caret.Line);
+        var id = heading?.Id;
+        if (id == _lastSyncedHeading) return;
+        _lastSyncedHeading = id;
+        await _preview.ScrollToHeadingAsync(id);
+    }
+
+    // ---------- Find and replace ----------
+
+    public void ShowFind(bool replace)
+    {
+        FindBar.Visibility = Visibility.Visible;
+        ReplaceBox.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
+        ReplaceButtons.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
+        var selected = Editor.SelectedText;
+        if (!string.IsNullOrEmpty(selected) && !selected.Contains('\n') && !selected.Contains('\r')) FindBox.Text = selected;
+        FindBox.Focus(FocusState.Programmatic);
+        FindBox.SelectAll();
+        StartSearch();
+    }
+
+    public void FindNext(bool backwards = false)
+    {
+        if (FindBox.Text.Length == 0)
+        {
+            ShowFind(replace: false);
+            return;
+        }
+        if (FindBar.Visibility != Visibility.Visible) StartSearch();
+        var result = backwards ? Editor.FindPrevious() : Editor.FindNext();
+        ShowSearchResult(result);
+    }
+
+    private void StartSearch()
+    {
+        if (FindBox.Text.Length == 0)
+        {
+            Editor.EndSearch();
+            FindStatus.Text = string.Empty;
+            return;
+        }
+        ShowSearchResult(Editor.BeginSearch(FindBox.Text, WholeWordToggle.IsChecked == true, MatchCaseToggle.IsChecked == true));
+    }
+
+    private void ShowSearchResult(SearchResult result) => FindStatus.Text = result switch
+    {
+        SearchResult.NotFound => "No results",
+        SearchResult.ReachedEnd => "Reached the end, continuing from the top",
+        SearchResult.ReachedBegin => "Reached the top, continuing from the end",
+        SearchResult.ReplaceNotAllowedInReadonly => "Read-only",
+        _ => string.Empty,
+    };
+
+    private void CloseFind()
+    {
+        FindBar.Visibility = Visibility.Collapsed;
+        Editor.EndSearch();
+        FocusEditor();
+    }
+
+    private void FindBox_TextChanged(object sender, TextChangedEventArgs e) => StartSearch();
+
+    private void FindOptions_Click(object sender, RoutedEventArgs e) => StartSearch();
+
+    private void FindBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case VirtualKey.Enter:
+                FindNext(backwards: IsDown(VirtualKey.Shift));
+                e.Handled = true;
+                break;
+            case VirtualKey.Escape:
+                CloseFind();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void ReplaceBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case VirtualKey.Enter:
+                ReplaceNext_Click(sender, e);
+                e.Handled = true;
+                break;
+            case VirtualKey.Escape:
+                CloseFind();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void FindNext_Click(object sender, RoutedEventArgs e) => FindNext();
+
+    private void FindPrevious_Click(object sender, RoutedEventArgs e) => FindNext(backwards: true);
+
+    private void CloseFind_Click(object sender, RoutedEventArgs e) => CloseFind();
+
+    private void ReplaceNext_Click(object sender, RoutedEventArgs e)
+    {
+        if (FindBox.Text.Length == 0) return;
+        ShowSearchResult(Editor.ReplaceNext(ReplaceBox.Text));
+    }
+
+    private void ReplaceAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (FindBox.Text.Length == 0) return;
+        ShowSearchResult(Editor.ReplaceAll(FindBox.Text, ReplaceBox.Text, MatchCaseToggle.IsChecked == true, WholeWordToggle.IsChecked == true));
+    }
+}

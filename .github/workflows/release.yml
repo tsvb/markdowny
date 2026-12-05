@@ -1,0 +1,48 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build self-contained zips and publish a GitHub release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        platform: [x64, ARM64]
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          dotnet publish src/Markdowny -c Release -p:Platform=${{ matrix.platform }} -p:Version=$version -o out/markdowny
+          $arch = '${{ matrix.platform }}'.ToLowerInvariant()
+          Compress-Archive -Path out/markdowny -DestinationPath "markdowny-$version-win-$arch.zip"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: markdowny-${{ matrix.platform }}
+          path: markdowny-*.zip
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          merge-multiple: true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create '${{ github.ref_name }}' markdowny-*.zip --repo '${{ github.repository }}' --generate-notes
