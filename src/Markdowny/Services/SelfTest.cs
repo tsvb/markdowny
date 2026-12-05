@@ -1,6 +1,7 @@
 using System.Text;
 using Markdowny.Core.Editing;
 using Markdowny.Editor;
+using Markdowny.Views;
 using TextControlBoxNS;
 
 namespace Markdowny.Services;
@@ -157,6 +158,18 @@ public static class SelfTest
                 var title = await previewDoc.Preview.EvaluateAsync("document.title");
                 Check("preview blocks inline scripts", title != "\"script-ran\"", title);
 
+                // Turning off web images switches to a page whose policy allows only local images.
+                const string PolicyScript = "document.querySelector('meta[http-equiv]').content";
+                App.Settings.LoadRemoteImages = false;
+                window.ApplySettingsToAll();
+                var localOnly = await WaitUntilAsync(async () => !(await previewDoc.Preview.EvaluateAsync(PolicyScript)).Contains(" https:;"), TimeSpan.FromSeconds(5));
+                var stillLoads = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
+                Check("web images can be turned off; local images still load", localOnly && stillLoads, await previewDoc.Preview.EvaluateAsync(PolicyScript));
+                App.Settings.LoadRemoteImages = true;
+                window.ApplySettingsToAll();
+                var remoteAgain = await WaitUntilAsync(async () => (await previewDoc.Preview.EvaluateAsync(PolicyScript)).Contains(" https:;"), TimeSpan.FromSeconds(5));
+                Check("web images can be turned back on", remoteAgain, await previewDoc.Preview.EvaluateAsync(PolicyScript));
+
                 await previewDoc.Preview.EvaluateAsync("document.querySelector('a[href=\"other.md\"]').click()");
                 var opened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
                 Check("relative .md link opens in a new tab", opened);
@@ -184,6 +197,34 @@ public static class SelfTest
             await Task.Delay(500);
             Check("tab closed right after opening is released", !window.Documents.Contains(jumpView));
 
+            // 3b. A document from someone else can't make the preview reach other computers or open
+            // the browser by itself. (localhost stands in for a remote host.)
+            var hostilePath = Path.Combine(folder, "hostile.md");
+            await File.WriteAllTextAsync(hostilePath,
+                "# Hostile\n\n![unc](https://doc.markdowny/UNC/localhost/markdowny-selftest-share/a.png)\n\n" +
+                "![relative unc](" + string.Concat(Enumerable.Repeat("../", 16)) + "UNC/localhost/markdowny-selftest-share/b.png)\n\n" +
+                "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid/\">\n");
+            var launchesBefore = ExternalLinks.RequestCount;
+            var probes = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            PreviewHost.ProbedPaths = probes;
+            var hostile = (await window.OpenFileAsync(hostilePath))!;
+            if (await WaitUntil(() => hostile.Preview.IsReady, TimeSpan.FromSeconds(20)))
+            {
+                await WaitUntilAsync(async () => await hostile.Preview.EvaluateAsync("document.querySelectorAll('#content h1').length") == "1", TimeSpan.FromSeconds(5));
+                await Task.Delay(1500);
+                var uncProbes = probes.Where(p => p.StartsWith(@"\\", StringComparison.Ordinal)).ToList();
+                Check("preview doesn't look up UNC paths a document names", uncProbes.Count == 0, string.Join(" | ", uncProbes));
+                Check("meta refresh in a document opens nothing", ExternalLinks.RequestCount == launchesBefore, $"{ExternalLinks.RequestCount - launchesBefore} launch requests");
+                var metas = await hostile.Preview.EvaluateAsync("document.querySelectorAll('#content meta').length");
+                Check("meta elements are removed from previewed content", metas == "0", metas);
+            }
+            else
+            {
+                Check("hostile document preview initializes", false);
+            }
+            PreviewHost.ProbedPaths = null;
+            await window.CloseDocumentAsync(hostile);
+
             // 4. Dirty tracking and settings persistence.
             previewDoc.TextEditor.AddLine(0, "changed");
             await Task.Delay(600);
@@ -200,6 +241,24 @@ public static class SelfTest
 
             App.SaveSettings();
             Check("recent files recorded", App.Settings.RecentFiles.Contains(markdownPath, StringComparer.OrdinalIgnoreCase));
+
+            // Files opened one after another (as from the command line or a multiple selection) each
+            // get selected in turn; only the one left selected creates a preview.
+            var burst = new List<DocumentView>();
+            foreach (var n in new[] { 1, 2, 3 })
+            {
+                var burstPath = Path.Combine(folder, $"burst{n}.md");
+                await File.WriteAllTextAsync(burstPath, $"# Burst {n}\n");
+                burst.Add((await window.OpenFileAsync(burstPath))!);
+            }
+            var lastReady = await WaitUntil(() => burst[^1].Preview.IsReady, TimeSpan.FromSeconds(20));
+            await Task.Delay(1500);
+            Check("files opened in a row: only the selected tab creates a preview", lastReady && burst.Count(b => b.Preview.IsReady) == 1,
+                string.Join(" ", burst.Select(b => $"{b.DisplayName}={b.Preview.IsReady}")));
+            foreach (var b in burst) await window.CloseDocumentAsync(b);
+
+            // 5. Timings with a large document: logged for comparison between builds, not checked.
+            await MeasureLargeDocumentAsync(window, folder, log);
         }
         catch (Exception ex)
         {
@@ -226,6 +285,113 @@ public static class SelfTest
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logPath))!);
         File.WriteAllText(logPath, log.ToString());
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Opens a ~2 MB document with 50 images, then edits it, and logs how long the UI thread was
+    /// blocked, how long the preview took, and how many image requests each render made.
+    /// </summary>
+    private static async Task MeasureLargeDocumentAsync(MainWindow window, string folder, StringBuilder log)
+    {
+        void Perf(string name, string value) => log.Append("PERF ").Append(name).Append(": ").AppendLine(value);
+
+        var perfFolder = Path.Combine(folder, "perf");
+        Directory.CreateDirectory(perfFolder);
+        var pixel = Convert.FromBase64String(OnePixelPng);
+        for (var i = 0; i < 50; i++) await File.WriteAllBytesAsync(Path.Combine(perfFolder, $"img{i}.png"), pixel);
+
+        var sb = new StringBuilder();
+        var section = 0;
+        var images = 0;
+        while (sb.Length < 2_000_000)
+        {
+            sb.Append("## Section ").Append(section).Append("\n\nSome *emphasis*, **bold** text, a [link](other.md) and `code`. ")
+              .Append("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore.\n\n")
+              .Append("- item one\n- item two\n  - nested item\n\n| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n\n```cs\nvar x = 1;\n```\n\n");
+            if (section % 100 == 0 && images < 50) sb.Append("![img](img").Append(images++).Append(".png)\n\n");
+            section++;
+        }
+        var lastHeadingId = $"section-{section - 1}";
+        var path = Path.Combine(perfFolder, "large.md");
+        await File.WriteAllTextAsync(path, sb.ToString());
+        Perf("document", $"{sb.Length / 1024} KB, {section} sections, {images} images");
+
+        var requestsBefore = PreviewHost.ResourceRequestCount;
+        var stall = new UiStallMeter();
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var view = (await window.OpenFileAsync(path))!;
+        Perf("open (OpenFileAsync)", $"{stopwatch.ElapsedMilliseconds} ms");
+        var shown = await WaitUntilAsync(async () => view.Preview.IsReady &&
+            (await view.Preview.EvaluateAsync($"!!document.getElementById('{lastHeadingId}')")) == "true", TimeSpan.FromSeconds(60));
+        Perf("open to preview complete", shown ? $"{stopwatch.ElapsedMilliseconds} ms" : "timed out");
+        if (!shown) return;
+        await Task.Delay(1500);
+        Perf("open: longest UI stall", $"{stall.Stop():0} ms");
+        Perf("open: image requests", $"{PreviewHost.ResourceRequestCount - requestsBefore}");
+
+        // An edit at the top re-renders the whole document.
+        requestsBefore = PreviewHost.ResourceRequestCount;
+        var gcPauseBefore = GC.GetTotalPauseDuration();
+        var gen2Before = GC.CollectionCount(2);
+        stall = new UiStallMeter();
+        stopwatch.Restart();
+        view.TextEditor.AddLine(0, "# Edited marker");
+        Perf("edit: the editor's own change", $"{stopwatch.ElapsedMilliseconds} ms");
+        var updated = await WaitUntilAsync(async () =>
+            (await view.Preview.EvaluateAsync("!!document.getElementById('edited-marker')")) == "true", TimeSpan.FromSeconds(60));
+        Perf("edit to preview updated", updated ? $"{stopwatch.ElapsedMilliseconds} ms" : "timed out");
+        if (!updated) return;
+        await Task.Delay(1500);
+        Perf("edit: longest UI stall", $"{stall.Stop():0} ms");
+        Perf("edit: analysis time on the UI thread", $"{view.LastAnalysisUiTime.TotalMilliseconds:0} ms");
+        Perf("edit: preview content update", $"{view.Preview.LastRenderTime.TotalMilliseconds:0} ms");
+        Perf("edit: image requests", $"{PreviewHost.ResourceRequestCount - requestsBefore}");
+        Perf("edit: garbage collection pauses", $"{(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds:0} ms, {GC.CollectionCount(2) - gen2Before} full collections");
+        var html = Core.Markdown.MarkdownRenderer.ToHtml(view.GetText());
+        var encode = System.Diagnostics.Stopwatch.StartNew();
+        _ = PreviewHost.JsString(html);
+        Perf("edit: encoding the HTML for the page", $"{encode.ElapsedMilliseconds} ms ({html.Length / 1024} KB of HTML)");
+
+        // Previews created for tabs, with the preview on: hidden tabs need none.
+        window.NewDocument();
+        await Task.Delay(300);
+        await window.OpenFileAsync(Path.Combine(folder, "other.md"));
+        window.ApplySettingsToAll();
+        await Task.Delay(2000);
+        var documents = window.Documents.ToList();
+        Perf("tabs with an initialized preview", $"{documents.Count(d => d.Preview.IsReady)} of {documents.Count}");
+
+        view.TextEditor.Undo();
+        await window.CloseDocumentAsync(view);
+    }
+
+    /// <summary>Measures the longest gap between UI-thread ticks, which is how long the UI froze.</summary>
+    private sealed class UiStallMeter
+    {
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly Task _loop;
+        private bool _stopped;
+        private double _longest;
+
+        public UiStallMeter() => _loop = RunAsync();
+
+        private async Task RunAsync()
+        {
+            var last = _clock.Elapsed;
+            while (!_stopped)
+            {
+                await Task.Delay(1);
+                var now = _clock.Elapsed;
+                _longest = Math.Max(_longest, (now - last).TotalMilliseconds);
+                last = now;
+            }
+        }
+
+        public double Stop()
+        {
+            _stopped = true;
+            return _longest;
+        }
     }
 
     private static string Escape(string text) => text.Replace("\r", "\\r").Replace("\n", "\\n");

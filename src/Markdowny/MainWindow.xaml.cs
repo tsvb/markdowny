@@ -114,6 +114,8 @@ public sealed partial class MainWindow : Window
             return (DocumentView)existing.Content;
         }
 
+        if (!await ConfirmOpenAsync(fullPath)) return null;
+
         var reused = ActiveDocument is { IsPristine: true } ? ActiveDocument : null;
         var view = reused ?? NewDocument();
         try
@@ -203,8 +205,47 @@ public sealed partial class MainWindow : Window
         }
         else if (File.Exists(path) || Directory.Exists(path))
         {
-            System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+            // The full path, so an explorer.exe in the app or current folder is never the one started.
+            var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            using var process = System.Diagnostics.Process.Start(explorer, $"/select,\"{path}\"");
         }
+    }
+
+    /// <summary>Asks before opening a file that is very large or doesn't look like text. Returns false if the user cancels.</summary>
+    private async Task<bool> ConfirmOpenAsync(string path)
+    {
+        long length;
+        var start = new byte[DocumentFile.SniffBytes];
+        int read;
+        try
+        {
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, useAsync: true);
+            length = stream.Length;
+            read = await stream.ReadAtLeastAsync(start, start.Length, throwOnEndOfStream: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true; // Opening reports the error.
+        }
+
+        var name = Path.GetFileName(path);
+        var reason = DocumentFile.LooksBinary(start.AsSpan(0, read))
+            ? $"{name} doesn't look like a text file."
+            : length > DocumentFile.LargeFileBytes
+                ? $"{name} is {length / (1024 * 1024)} MB. Large files can make editing and the preview slow."
+                : null;
+        if (reason is null || SuppressDialogs) return true;
+        var dialog = new ContentDialog
+        {
+            Title = "Open this file?",
+            Content = $"{reason} Open it anyway?",
+            PrimaryButtonText = "Open",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.RequestedTheme,
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
     /// <summary>Asks whether to save unsaved changes. Returns false if the user cancels.</summary>
@@ -265,6 +306,8 @@ public sealed partial class MainWindow : Window
 
     private void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        var active = ActiveDocument;
+        foreach (var view in Documents) view.IsActive = ReferenceEquals(view, active);
         UpdateTitle();
         UpdateStatus();
         ActiveDocument?.FocusEditor();
