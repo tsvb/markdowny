@@ -76,15 +76,40 @@ public static class TextFileCodec
         return (text, new TextFormat(WithoutThrowing(encoding), bomLength > 0, ending, mixed));
     }
 
-    /// <summary>Encodes text (already using the wanted line endings) with the format's encoding and BOM.</summary>
+    /// <summary>
+    /// Encodes text (already using the wanted line endings) with the format's encoding and BOM.
+    /// Throws <see cref="UnencodableTextException"/> if the encoding can't store every character,
+    /// rather than replacing them with "?".
+    /// </summary>
     public static byte[] Encode(string text, TextFormat format)
     {
+        var encoding = Strict(format.Encoding);
         var preamble = format.HasBom ? Bom(format.Encoding) : [];
-        // One array for BOM and body, so a large document isn't encoded into a second array and copied.
-        var result = new byte[preamble.Length + format.Encoding.GetByteCount(text)];
-        preamble.CopyTo(result, 0);
-        format.Encoding.GetBytes(text, result.AsSpan(preamble.Length));
-        return result;
+        try
+        {
+            // One array for BOM and body, so a large document isn't encoded into a second array and copied.
+            var result = new byte[preamble.Length + encoding.GetByteCount(text)];
+            preamble.CopyTo(result, 0);
+            encoding.GetBytes(text, result.AsSpan(preamble.Length));
+            return result;
+        }
+        catch (EncoderFallbackException ex)
+        {
+            var character = ex.IsUnknownSurrogate() ? string.Concat(ex.CharUnknownHigh, ex.CharUnknownLow) : ex.CharUnknown.ToString();
+            throw new UnencodableTextException(format.EncodingName, character);
+        }
+    }
+
+    /// <summary>
+    /// The encoding with a fallback that throws for characters it can't store. The Unicode encodings
+    /// store every character, so they are used as they are.
+    /// </summary>
+    private static Encoding Strict(Encoding encoding)
+    {
+        if (encoding is UTF8Encoding or UnicodeEncoding or UTF32Encoding) return encoding;
+        var strict = (Encoding)encoding.Clone();
+        strict.EncoderFallback = EncoderFallback.ExceptionFallback;
+        return strict;
     }
 
     /// <summary>Returns the most common line ending, and whether more than one kind is present.</summary>

@@ -28,6 +28,36 @@ public class TextFileCodecTests
     public void Invalid_utf8_falls_back_to_windows_1252() =>
         Assert.Equal("café\r\n", TextFileCodec.Decode(new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9, 13, 10 }).Text);
 
+    [Theory]
+    [InlineData("arrow →", "→")]
+    [InlineData("emoji \U0001F600 and →", "\U0001F600")]
+    [InlineData("kanji 漢", "漢")]
+    public void Windows_1252_text_with_characters_it_cannot_store_is_not_encoded(string added, string firstUnstorable)
+    {
+        var (text, format) = TextFileCodec.Decode(new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9, 10 });
+        var ex = Assert.Throws<UnencodableTextException>(() => TextFileCodec.Encode(text + added, format));
+        Assert.Equal("windows-1252", ex.EncodingName);
+        Assert.Equal(firstUnstorable, ex.Character);
+    }
+
+    [Fact]
+    public void Every_byte_of_an_unedited_windows_1252_file_saves_back_unchanged()
+    {
+        // All 256 values, starting with 0x80 so it isn't valid UTF-8 (including the five 1252 leaves undefined).
+        var bytes = Enumerable.Range(0x80, 0x80).Concat(Enumerable.Range(0, 0x80)).Select(b => (byte)b).ToArray();
+        var (text, format) = TextFileCodec.Decode(bytes);
+        Assert.Equal("windows-1252", format.EncodingName);
+        Assert.Equal(bytes, TextFileCodec.Encode(text, format));
+    }
+
+    [Fact]
+    public void Windows_1252_text_it_can_store_still_encodes()
+    {
+        var (text, format) = TextFileCodec.Decode(new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9, 10 });
+        var bytes = TextFileCodec.Encode(text + "naïve €5\n", format);
+        Assert.Equal(text + "naïve €5\n", TextFileCodec.Decode(bytes).Text);
+    }
+
     [Fact]
     public void Detects_mixed_line_endings()
     {
@@ -93,6 +123,30 @@ public class MarkdownRendererTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => MarkdownRenderer.Render("# Title\n", cancellation.Token));
+    }
+
+    [Theory]
+    [InlineData('>', 0)] // Fails while parsing: no headings are known.
+    [InlineData('[', 1)] // Fails while rendering: the heading is still in the outline.
+    public void Too_deeply_nested_markdown_gives_a_notice_not_an_exception(char repeated, int headings)
+    {
+        var markdown = "# Title\n\n" + new string(repeated, 200) + " x\n";
+        var rendered = MarkdownRenderer.Render(markdown);
+        Assert.True(rendered.IsTooDeeplyNested);
+        Assert.True(rendered.Html.IsGrouped);
+        Assert.Contains("nested too deeply", rendered.Html.ToString());
+        Assert.Equal(headings, rendered.Outline.Count);
+        Assert.Equal(MarkdownRenderer.BuildOutline(markdown), rendered.Outline);
+        Assert.Throws<MarkdownTooDeepException>(() => MarkdownRenderer.ToHtml(markdown));
+    }
+
+    [Fact]
+    public void Nesting_below_the_limit_renders_normally()
+    {
+        var rendered = MarkdownRenderer.Render("# Title\n\n" + new string('>', 50) + " x\n");
+        Assert.False(rendered.IsTooDeeplyNested);
+        Assert.Single(rendered.Outline);
+        Assert.Contains("<blockquote>", rendered.Html.ToString());
     }
 
     [Fact]
