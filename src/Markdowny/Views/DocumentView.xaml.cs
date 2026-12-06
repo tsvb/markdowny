@@ -77,6 +77,7 @@ public sealed partial class DocumentView : UserControl
         Editor.TextChanged += _ => OnTextChanged();
         Editor.SelectionChanged += (_, _) => OnSelectionChanged();
         _preview.LocalLinkClicked += (_, path) => LocalLinkClicked?.Invoke(this, path);
+        _preview.BlockedLinkClicked += (_, path) => BlockedLinkClicked?.Invoke(this, path);
         Editor.PreviewKeyDown += Editor_PreviewKeyDown;
         // The editor handles clicks itself (placing the caret), so listen for handled releases too.
         Editor.AddHandler(PointerReleasedEvent, new PointerEventHandler(Editor_PointerReleased), handledEventsToo: true);
@@ -100,6 +101,9 @@ public sealed partial class DocumentView : UserControl
 
     /// <summary>A link in the preview points to a local file (path).</summary>
     public event EventHandler<string>? LocalLinkClicked;
+
+    /// <summary>A link to a file the document may not reach (on another computer, for example) was clicked, in the editor or the preview; it isn't followed.</summary>
+    public event EventHandler<string>? BlockedLinkClicked;
 
     public string UntitledName { get; }
     public string? FilePath { get; private set; }
@@ -509,6 +513,7 @@ public sealed partial class DocumentView : UserControl
     private async Task AnalyzeAsync()
     {
         if (_closed) return;
+        AnalysisStartedAt = System.Diagnostics.Stopwatch.GetTimestamp();
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var version = _textVersion;
         var text = Editor.GetText();
@@ -529,6 +534,7 @@ public sealed partial class DocumentView : UserControl
             return (stats, (RenderedMarkdown?)null, outline ? MarkdownRenderer.BuildOutline(text) : null);
         });
         if (_closed || version != _textVersion) return;
+        AnalysisWorkerDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
 
         stopwatch.Restart();
         Stats = stats;
@@ -551,6 +557,10 @@ public sealed partial class DocumentView : UserControl
     /// The pause in typing before analysis: 350 ms, and longer for documents over 500,000
     /// characters (up to 1 second), so long documents aren't re-rendered at every short pause.
     /// </summary>
+    /// <summary>Timestamps of the last analysis, for the self-test's timings.</summary>
+    internal long AnalysisStartedAt { get; private set; }
+    internal long AnalysisWorkerDoneAt { get; private set; }
+
     internal static TimeSpan AnalysisDelayFor(int length) =>
         TimeSpan.FromMilliseconds(Math.Min(1000, 350 + (Math.Max(0, length - 500_000) / 4000)));
 
@@ -621,15 +631,22 @@ public sealed partial class DocumentView : UserControl
         }
         else if (LocalPathFor(target, uri) is { } path)
         {
-            // Markdown files open in a tab; other files are shown in File Explorer, never run.
-            LocalLinkClicked?.Invoke(this, path);
+            if (PreviewPaths.IsAllowedPath(path, FilePath))
+            {
+                // Markdown files open in a tab; other files are shown in File Explorer, never run.
+                LocalLinkClicked?.Invoke(this, path);
+            }
+            else
+            {
+                BlockedLinkClicked?.Invoke(this, path);
+            }
         }
         return target;
     }
 
     /// <summary>
-    /// A file link as a full path: relative links resolve against this document's folder. Paths on
-    /// other computers are dropped (see <see cref="PreviewPaths.IsAllowedPath"/>).
+    /// A file link as a full path: relative links resolve against this document's folder. Whether it
+    /// may be followed is checked separately (see <see cref="PreviewPaths.IsAllowedPath"/>).
     /// </summary>
     private string? LocalPathFor(string target, Uri? absolute)
     {
@@ -646,7 +663,7 @@ public sealed partial class DocumentView : UserControl
                 if (relative.Length == 0 || FilePath is null) return null;
                 path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(FilePath)!, relative));
             }
-            return PreviewPaths.IsAllowedPath(path, FilePath) ? path : null;
+            return path;
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {

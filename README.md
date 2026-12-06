@@ -95,6 +95,9 @@ and renders the preview, then exits with 0 when every check passes:
 .\Markdowny.exe --self-test "$env:TEMP\markdowny-self-test.log"
 ```
 
+Add `--screenshots <folder>` to also save pictures of the open-file prompt and the settings
+dialog, which need a person to look at them. The self-test uses its own temporary settings.
+
 ## Project layout
 
 | Path | Contents |
