@@ -47,15 +47,28 @@ public sealed class PreviewHost(WebView2 webView)
     private static string? s_css;
     private static string? s_shellFolder;
 
+    /// <summary>
+    /// Marks where each group of blocks starts in the page (an HTML comment); random, so a
+    /// document's own comments are never taken for one.
+    /// </summary>
+    private readonly string _marker = "md" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4));
+
     private Task? _initialization;
     private string? _documentPath;
     private string? _page;
     private string? _expectedNavigation;
-    private int _renderSequence;
-    private string _lastHtml = string.Empty;
-    private string _lastBase = string.Empty;
-    // The base URL of the last content actually shown; a render that was superseded never showed its own.
+    // The newest content not yet shown, and whether a loop is showing content now (see RenderAsync).
+    private RenderedHtml? _pending;
+    private bool _rendering;
+    // The grouped content the page shows, with a marker before each group; null if the page shows
+    // anything else (nothing yet, ungrouped content, or an update that failed partway).
+    private RenderedHtml? _shown;
+    // The ungrouped content last shown, to skip showing it again.
+    private string _shownText = string.Empty;
+    // The base URL of the content shown.
     private string _shownBase = string.Empty;
+    // The page didn't keep the markers where they were put; show whole documents until it is reloaded.
+    private bool _markersFailed;
 
     public bool IsReady { get; private set; }
 
@@ -140,9 +153,10 @@ public sealed class PreviewHost(WebView2 webView)
         core.NavigationCompleted += OnCompleted;
         _expectedNavigation = $"https://{ShellHost}/{page}";
         _page = page;
-        _lastHtml = string.Empty;
-        _lastBase = string.Empty;
+        _shown = null;
+        _shownText = string.Empty;
         _shownBase = string.Empty;
+        _markersFailed = false;
         core.Navigate(_expectedNavigation);
         await loaded.Task;
     }
@@ -161,44 +175,205 @@ public sealed class PreviewHost(WebView2 webView)
     /// <summary>Relative image paths and links resolve against the document's folder.</summary>
     public void SetDocumentPath(string? filePath) => _documentPath = filePath;
 
-    /// <summary>Shows rendered Markdown (<see cref="MarkdownRenderer.Render"/>'s HTML body).</summary>
-    public async Task RenderAsync(string html)
+    /// <summary>
+    /// Shows rendered Markdown (<see cref="MarkdownRenderer.Render"/>'s HTML body). Updates run one
+    /// at a time, each against what the page shows: content that arrives while one runs waits, and
+    /// only the newest waiting content is shown next.
+    /// </summary>
+    public async Task RenderAsync(RenderedHtml html)
     {
         await EnsureInitializedAsync();
+        _pending = html;
+        if (_rendering) return;
+        _rendering = true;
+        try
+        {
+            while (_pending is { } next)
+            {
+                _pending = null;
+                await ShowAsync(next);
+            }
+        }
+        finally
+        {
+            _rendering = false;
+        }
+    }
+
+    private async Task ShowAsync(RenderedHtml html)
+    {
         await LoadPageAsync();
         var baseHref = PreviewPaths.BaseHrefFor(_documentPath is null ? null : Path.GetDirectoryName(_documentPath));
-        if (html == _lastHtml && baseHref == _lastBase) return;
-        // Relative links and images resolve differently against a new folder, so every node is replaced.
-        var replaceAll = baseHref != _shownBase;
-        _lastHtml = html;
-        _lastBase = baseHref;
-        var sequence = ++_renderSequence;
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        // Encoding a long document takes a while, so it is done on a worker thread. A newer render
-        // started meanwhile wins: this one must not replace it with older content.
-        var script = await Task.Run(() => RenderScript(html, baseHref, replaceAll));
-        if (sequence != _renderSequence) return;
-        ScriptBuiltAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        await webView.CoreWebView2.ExecuteScriptAsync(script);
-        _shownBase = baseHref;
-        LastRenderTime = stopwatch.Elapsed;
-        RenderDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        // Relative links and images resolve differently against a new folder, so every node is replaced.
+        var sameBase = baseHref == _shownBase;
+        var shown = _shown;
+        // Whether the page may show markers or another base: then ungrouped content replaces every node.
+        var replaceAll = !sameBase || shown is not null;
+        try
+        {
+            if (html.IsGrouped && !_markersFailed)
+            {
+                // Only the groups that changed are sent; the page keeps the rest, and their layout.
+                if (shown is not null && sameBase)
+                {
+                    var (change, partial) = await Task.Run(() =>
+                    {
+                        var change = RenderedHtml.Compare(shown, html);
+                        return (change, change.IsEmpty ? null : PartialScript(html, change, shown.GroupCount, baseHref, _marker));
+                    });
+                    if (partial is null)
+                    {
+                        _shown = html;
+                        return;
+                    }
+                    _shown = null; // Until the page confirms the update.
+                    ScriptBuiltAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                    LastUpdate = $"partial: {change.NewEnd - change.Start} of {html.GroupCount} groups, {partial.Length / 1024} KB script";
+                    if (await RunCountingScriptAsync(partial) == html.GroupCount)
+                    {
+                        Finish(html, null);
+                        return;
+                    }
+                    // The page didn't have the expected groups: replace them all.
+                }
+
+                _shown = null;
+                var full = await Task.Run(() => FullScript(html, baseHref, _marker));
+                ScriptBuiltAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                LastUpdate = $"full: {html.GroupCount} groups, {full.Length / 1024} KB script";
+                if (await RunCountingScriptAsync(full) == html.GroupCount)
+                {
+                    Finish(html, null);
+                    return;
+                }
+                // The page's parser nested a marker inside an element: show whole documents from now on.
+                _markersFailed = true;
+                replaceAll = true;
+            }
+
+            var text = html.ToString();
+            if (!replaceAll && text == _shownText) return;
+            _shown = null;
+            _shownText = string.Empty;
+            var script = await Task.Run(() => RenderScript(text, baseHref, replaceAll));
+            ScriptBuiltAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            LastUpdate = $"whole document: {script.Length / 1024} KB script";
+            await webView.CoreWebView2.ExecuteScriptAsync(script);
+            Finish(null, text);
+        }
+        catch
+        {
+            _shown = null;
+            _shownText = string.Empty;
+            throw;
+        }
+
+        void Finish(RenderedHtml? grouped, string? text)
+        {
+            _shown = grouped;
+            _shownText = text ?? string.Empty;
+            _shownBase = baseHref;
+            LastRenderTime = stopwatch.Elapsed;
+            RenderDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+    }
+
+    /// <summary>Runs a script that returns the number of markers in the page; -1 if it returned something else.</summary>
+    private async Task<int> RunCountingScriptAsync(string script)
+    {
+        var result = await webView.CoreWebView2.ExecuteScriptAsync(script);
+        return int.TryParse(result, out var count) ? count : -1;
     }
 
     /// <summary>
-    /// The script that shows new content. The HTML is parsed in an inert &lt;template&gt; (nothing
-    /// in it loads or runs), and elements that could redirect the page or change how its URLs resolve
-    /// are removed. Then only the top-level nodes that differ from what is shown are replaced: the
-    /// nodes that match at the start and at the end stay, so the page keeps their layout and an edit
-    /// to a long document doesn't lay out all of it again. Images that failed to load are tried again,
-    /// as they were when every node was replaced (the file may exist now). <paramref name="replaceAll"/>
-    /// replaces everything, for a new base URL.
+    /// Parses HTML in an inert &lt;template&gt; (nothing in it loads or runs) and removes elements that
+    /// could redirect the page or change how its URLs resolve. Leaves the template in <c>t</c>.
+    /// </summary>
+    private const string ParseSafely =
+        " var t = document.createElement('template'); t.innerHTML = html;" +
+        " t.content.querySelectorAll('meta, base, link').forEach(function (e) { e.remove(); });";
+
+    /// <summary>Images that failed to load are tried again at each update (the file may exist now).</summary>
+    private const string RetryImages =
+        " c.querySelectorAll('img').forEach(function (i) { var s = i.getAttribute('src'); if (s && i.complete && i.naturalWidth === 0) i.setAttribute('src', s); });";
+
+    /// <summary>Collects the top-level markers into <c>m</c>.</summary>
+    private const string FindMarkers =
+        " var m = []; for (var x = c.firstChild; x; x = x.nextSibling) if (x.nodeType === 8 && x.data === mark) m.push(x);";
+
+    /// <summary>
+    /// The script that replaces all content with every group, each after a marker comment.
+    /// Returns the number of markers that ended up at the top level, which is the number of groups
+    /// unless the page's parser nested one inside an element.
+    /// </summary>
+    internal static string FullScript(RenderedHtml html, string baseHref, string marker)
+    {
+        var sb = new StringBuilder(html.Length + (html.GroupCount * (marker.Length + 16)) + 1024);
+        sb.Append("(function (html, base, mark) {")
+          .Append(" document.querySelector('base').href = base;")
+          .Append(ParseSafely)
+          .Append(" var c = document.getElementById('content'); c.replaceChildren(t.content);")
+          .Append(FindMarkers)
+          .Append(" return m.length;")
+          .Append("})(");
+        AppendGroups(sb, html, 0, html.GroupCount, marker);
+        sb.Append(", ").Append(JsString(baseHref)).Append(", ").Append(JsString(marker)).Append(");");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The script that replaces the changed groups: the nodes from the marker of old group
+    /// <c>Start</c> up to the marker of old group <c>OldEnd</c> are replaced by the new groups.
+    /// The page checks first that it has <paramref name="oldCount"/> markers (it returns -1 and
+    /// changes nothing if not), and returns the number of markers afterwards.
+    /// </summary>
+    internal static string PartialScript(RenderedHtml html, GroupChange change, int oldCount, string baseHref, string marker)
+    {
+        var sb = new StringBuilder(html.Groups(change.Start, change.NewEnd).Length + ((change.NewEnd - change.Start) * (marker.Length + 16)) + 2048);
+        sb.Append("(function (html, base, mark, from, to, total) {")
+          .Append(" var c = document.getElementById('content');")
+          .Append(FindMarkers)
+          .Append(" if (m.length !== total) return -1;")
+          .Append(" document.querySelector('base').href = base;")
+          .Append(ParseSafely)
+          .Append(" var stop = to < total ? m[to] : null;")
+          .Append(" if (from < to) { var r = document.createRange(); r.setStartBefore(m[from]);")
+          .Append(" if (stop) r.setEndBefore(stop); else r.setEndAfter(c.lastChild); r.deleteContents(); }")
+          .Append(" c.insertBefore(t.content, stop);")
+          .Append(RetryImages)
+          .Append(" var k = 0; for (var y = c.firstChild; y; y = y.nextSibling) if (y.nodeType === 8 && y.data === mark) k++;")
+          .Append(" return k;")
+          .Append("})(");
+        AppendGroups(sb, html, change.Start, change.NewEnd, marker);
+        sb.Append(", ").Append(JsString(baseHref)).Append(", ").Append(JsString(marker))
+          .Append(", ").Append(change.Start).Append(", ").Append(change.OldEnd).Append(", ").Append(oldCount).Append(");");
+        return sb.ToString();
+    }
+
+    /// <summary>Appends groups <paramref name="start"/> to <paramref name="end"/> as one JavaScript string, each after its marker.</summary>
+    private static void AppendGroups(StringBuilder sb, RenderedHtml html, int start, int end, string marker)
+    {
+        sb.Append('"');
+        for (var i = start; i < end; i++)
+        {
+            sb.Append("\\u003c!--").Append(marker).Append("--\\u003e");
+            AppendJsEscaped(sb, html.Group(i));
+        }
+        sb.Append('"');
+    }
+
+    /// <summary>
+    /// The script that shows a whole document that isn't grouped. The HTML is parsed safely (see
+    /// <see cref="ParseSafely"/>), then only the top-level nodes that differ from what is shown are
+    /// replaced: the nodes that match at the start and at the end stay, so the page keeps their
+    /// layout. <paramref name="replaceAll"/> replaces everything, for a new base URL or when the
+    /// page shows grouped content.
     /// </summary>
     internal static string RenderScript(string html, string baseHref, bool replaceAll = false) =>
         "(function (html, base, all) {" +
         " document.querySelector('base').href = base;" +
-        " var t = document.createElement('template'); t.innerHTML = html;" +
-        " t.content.querySelectorAll('meta, base, link').forEach(function (e) { e.remove(); });" +
+        ParseSafely +
         " var c = document.getElementById('content');" +
         " if (all) { c.replaceChildren(t.content); return; }" +
         " var o = c.childNodes, n = t.content.childNodes, ol = o.length, nl = n.length, s = 0, e = 0;" +
@@ -209,8 +384,14 @@ public sealed class PreviewHost(WebView2 webView)
         " for (var i = ol - e - 1; i >= s; i--) c.removeChild(o[i]);" +
         " var f = document.createDocumentFragment(); add.forEach(function (x) { f.appendChild(x); });" +
         " c.insertBefore(f, before);" +
-        " c.querySelectorAll('img').forEach(function (i) { var s = i.getAttribute('src'); if (s && i.complete && i.naturalWidth === 0) i.setAttribute('src', s); });" +
+        RetryImages +
         $"}})({JsString(html)}, {JsString(baseHref)}, {(replaceAll ? "true" : "false")});";
+
+    /// <summary>The comment text that marks each group in the page (used by the self-test).</summary>
+    internal string Marker => _marker;
+
+    /// <summary>What the last update sent (used by the self-test).</summary>
+    internal string LastUpdate { get; private set; } = string.Empty;
 
     /// <summary>How long the last content update took in the page (used by the self-test).</summary>
     internal TimeSpan LastRenderTime { get; private set; }
@@ -347,8 +528,31 @@ public sealed class PreviewHost(WebView2 webView)
     {
         var sb = new StringBuilder(value.Length + 16);
         sb.Append('"');
-        foreach (var c in value)
+        AppendJsEscaped(sb, value);
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    /// <summary>The characters <see cref="AppendJsEscaped"/> replaces with escapes.</summary>
+    private static readonly System.Buffers.SearchValues<char> JsSpecial = System.Buffers.SearchValues.Create(
+        string.Concat(Enumerable.Range(0, 0x20).Select(i => (char)i)) + "\"\\<\u2028\u2029");
+
+    /// <summary>
+    /// Appends text for the inside of a JavaScript string literal. "&lt;" is escaped too, so the
+    /// text can never end a script element.
+    /// </summary>
+    private static void AppendJsEscaped(StringBuilder sb, ReadOnlySpan<char> value)
+    {
+        while (true)
         {
+            var next = value.IndexOfAny(JsSpecial);
+            if (next < 0)
+            {
+                sb.Append(value);
+                return;
+            }
+            sb.Append(value[..next]);
+            var c = value[next];
             switch (c)
             {
                 case '"': sb.Append("\\\""); break;
@@ -357,15 +561,9 @@ public sealed class PreviewHost(WebView2 webView)
                 case '\r': sb.Append("\\r"); break;
                 case '\t': sb.Append("\\t"); break;
                 case '<': sb.Append("\\u003c"); break;
-                case (char)0x2028: sb.Append("\\u2028"); break;
-                case (char)0x2029: sb.Append("\\u2029"); break;
-                default:
-                    if (c < ' ') sb.Append($"\\u{(int)c:x4}");
-                    else sb.Append(c);
-                    break;
+                default: sb.Append("\\u").Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture)); break;
             }
+            value = value[(next + 1)..];
         }
-        sb.Append('"');
-        return sb.ToString();
     }
 }

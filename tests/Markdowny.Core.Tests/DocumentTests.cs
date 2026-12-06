@@ -82,9 +82,9 @@ public class MarkdownRendererTests
     {
         const string markdown = "# Intro\n\nSee [below](#part-two).\n\n## Part two\n\n| a |\n|---|\n| 1 |\n\nSetext\n---\n";
         var rendered = MarkdownRenderer.Render(markdown);
-        Assert.Equal(MarkdownRenderer.ToHtml(markdown), rendered.Html);
+        Assert.Equal(MarkdownRenderer.ToHtml(markdown), rendered.Html.ToString());
         Assert.Equal(MarkdownRenderer.BuildOutline(markdown), rendered.Outline);
-        Assert.Contains("id=\"part-two\"", rendered.Html);
+        Assert.Contains("id=\"part-two\"", rendered.Html.ToString());
     }
 
     [Fact]
