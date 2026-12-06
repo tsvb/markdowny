@@ -242,6 +242,82 @@ public static class SelfTest
             App.SaveSettings();
             Check("recent files recorded", App.Settings.RecentFiles.Contains(markdownPath, StringComparer.OrdinalIgnoreCase));
 
+            // Saving a file another program holds open fails without damaging it or leaving a temporary file.
+            var lockedPath = Path.Combine(folder, "locked.md");
+            await File.WriteAllTextAsync(lockedPath, "# Locked\n");
+            var lockedDoc = (await window.OpenFileAsync(lockedPath))!;
+            lockedDoc.TextEditor.AddLine(0, "edit");
+            await Task.Delay(100);
+            bool lockedSaved;
+            using (new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                lockedSaved = await window.SaveAsync(lockedDoc);
+            }
+            await Task.Delay(1200);
+            var lockedText = await File.ReadAllTextAsync(lockedPath);
+            Check("save to a locked file fails and leaves it as it was", !lockedSaved && lockedText == "# Locked\n" && lockedDoc.IsDirty, Escape(lockedText));
+            var leftovers = Directory.GetFiles(folder, "~*");
+            Check("failed save leaves no temporary file or changed-on-disk bar", leftovers.Length == 0 && !lockedDoc.HasDiskConflict,
+                string.Join(" ", leftovers.Select(Path.GetFileName)) + $" bar={lockedDoc.HasDiskConflict}");
+            await window.CloseDocumentAsync(lockedDoc);
+
+            // Two saves at once (a manual save during an auto-save) run one after the other.
+            var overlapPath = Path.Combine(folder, "overlap.md");
+            await File.WriteAllTextAsync(overlapPath, "# Overlap\n");
+            var overlapDoc = (await window.OpenFileAsync(overlapPath))!;
+            overlapDoc.TextEditor.AddLine(0, "both");
+            await Task.Delay(100);
+            var bothSaved = await Task.WhenAll(window.SaveAsync(overlapDoc), window.SaveAsync(overlapDoc));
+            await Task.Delay(1200);
+            var overlapText = await File.ReadAllTextAsync(overlapPath);
+            Check("two saves at once both succeed without a changed-on-disk bar",
+                bothSaved.All(ok => ok) && overlapText == "both\n# Overlap\n" && !overlapDoc.IsDirty && !overlapDoc.HasDiskConflict && Directory.GetFiles(folder, "~*").Length == 0,
+                $"{Escape(overlapText)} dirty={overlapDoc.IsDirty} bar={overlapDoc.HasDiskConflict}");
+            await window.CloseDocumentAsync(overlapDoc);
+
+            // Auto-save writes after a pause in typing, but never over changes another program made.
+            var autoPath = Path.Combine(folder, "auto.md");
+            await File.WriteAllTextAsync(autoPath, "# Auto\n");
+            App.Settings.AutoSave = true;
+            try
+            {
+                var autoDoc = (await window.OpenFileAsync(autoPath))!;
+                autoDoc.TextEditor.AddLine(0, "typed");
+                var autoSaved = await WaitUntil(() => !autoDoc.IsDirty, TimeSpan.FromSeconds(6));
+                var autoText = await File.ReadAllTextAsync(autoPath);
+                Check("auto-save saves after a pause", autoSaved && autoText.StartsWith("typed"), Escape(autoText));
+
+                autoDoc.TextEditor.AddLine(0, "mine");
+                await File.WriteAllTextAsync(autoPath, "# Theirs\n");
+                var barShown = await WaitUntil(() => autoDoc.HasDiskConflict, TimeSpan.FromSeconds(3));
+                await Task.Delay(3000); // Past the auto-save pause.
+                autoText = await File.ReadAllTextAsync(autoPath);
+                Check("auto-save doesn't overwrite a file changed on disk", barShown && autoText == "# Theirs\n" && autoDoc.IsDirty,
+                    $"{Escape(autoText)} dirty={autoDoc.IsDirty} bar={barShown}");
+
+                // Closing the bar keeps the user's version: auto-save goes on, and the bar stays closed.
+                await autoDoc.KeepMyVersionAsync();
+                autoDoc.TextEditor.AddLine(0, "kept");
+                var keptSaved = await WaitUntil(() => !autoDoc.IsDirty, TimeSpan.FromSeconds(6));
+                await Task.Delay(1000);
+                autoText = await File.ReadAllTextAsync(autoPath);
+                Check("after keeping my version, auto-save writes it", keptSaved && autoText.StartsWith("kept\nmine\n") && !autoDoc.HasDiskConflict,
+                    $"{Escape(autoText)} bar={autoDoc.HasDiskConflict}");
+
+                // Auto-save checks the disk itself, in case it comes before the watcher reacts.
+                autoDoc.TextEditor.AddLine(0, "again");
+                await File.WriteAllTextAsync(autoPath, "# Theirs again\n");
+                Check("auto-save sees a change on disk before writing", !await autoDoc.DiskMatchesSavedAsync());
+                await Task.Delay(3000);
+                autoText = await File.ReadAllTextAsync(autoPath);
+                Check("and leaves that change alone", autoText == "# Theirs again\n", Escape(autoText));
+                await window.CloseDocumentAsync(autoDoc);
+            }
+            finally
+            {
+                App.Settings.AutoSave = false;
+            }
+
             // Files opened one after another (as from the command line or a multiple selection) each
             // get selected in turn; only the one left selected creates a preview.
             var burst = new List<DocumentView>();

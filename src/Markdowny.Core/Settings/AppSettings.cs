@@ -14,6 +14,13 @@ public enum AppTheme
 public sealed class AppSettings
 {
     public const int MaxRecentFiles = 10;
+    public const double MinFontSize = 8;
+    public const double MaxFontSize = 48;
+    public const int MinTabSize = 1;
+    public const int MaxTabSize = 8;
+    public const int MinWindowWidth = 480;
+    public const int MinWindowHeight = 360;
+    public const int MaxWindowSize = 16384;
 
     public AppTheme Theme { get; set; } = AppTheme.System;
     public string FontFamily { get; set; } = "Cascadia Mono";
@@ -36,6 +43,22 @@ public sealed class AppSettings
     public int WindowWidth { get; set; } = 1100;
     public int WindowHeight { get; set; } = 760;
 
+    /// <summary>
+    /// Replaces values a hand-edited or damaged settings file could hold, such as a null font or list,
+    /// an unknown theme, or sizes out of range, with defaults or the nearest allowed value.
+    /// </summary>
+    public void Normalize()
+    {
+        var defaults = new AppSettings();
+        if (!Enum.IsDefined(Theme)) Theme = defaults.Theme;
+        if (string.IsNullOrWhiteSpace(FontFamily)) FontFamily = defaults.FontFamily;
+        FontSize = double.IsFinite(FontSize) ? Math.Clamp(FontSize, MinFontSize, MaxFontSize) : defaults.FontSize;
+        TabSize = Math.Clamp(TabSize, MinTabSize, MaxTabSize);
+        WindowWidth = Math.Clamp(WindowWidth, MinWindowWidth, MaxWindowSize);
+        WindowHeight = Math.Clamp(WindowHeight, MinWindowHeight, MaxWindowSize);
+        RecentFiles = (RecentFiles ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Take(MaxRecentFiles).ToList();
+    }
+
     public void AddRecentFile(string path)
     {
         RecentFiles.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
@@ -44,7 +67,10 @@ public sealed class AppSettings
     }
 }
 
-/// <summary>Loads and saves <see cref="AppSettings"/>; a missing or corrupt file yields defaults.</summary>
+/// <summary>
+/// Loads and saves <see cref="AppSettings"/>. A missing or corrupt file yields defaults, and values out
+/// of range are corrected (<see cref="AppSettings.Normalize"/>).
+/// </summary>
 public sealed class SettingsStore(string path)
 {
     public string Path { get; } = path;
@@ -58,7 +84,9 @@ public sealed class SettingsStore(string path)
         {
             if (!File.Exists(Path)) return new AppSettings();
             using var stream = File.OpenRead(Path);
-            return JsonSerializer.Deserialize(stream, AppSettingsJsonContext.Default.AppSettings) ?? new AppSettings();
+            var settings = JsonSerializer.Deserialize(stream, AppSettingsJsonContext.Default.AppSettings) ?? new AppSettings();
+            settings.Normalize();
+            return settings;
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {

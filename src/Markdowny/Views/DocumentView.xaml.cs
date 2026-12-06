@@ -31,6 +31,9 @@ public sealed partial class DocumentView : UserControl
     private AppSettings _settings;
     private string _savedText = string.Empty;
     private byte[]? _savedHash;
+    // While a save is writing, the watcher sees our own write: those bytes are expected too.
+    private byte[]? _pendingHash;
+    private readonly SemaphoreSlim _saveLock = new(1, 1);
     private FileSystemWatcher? _watcher;
     private IReadOnlyList<OutlineItem> _outline = [];
     private IReadOnlyList<OutlineItem>? _shownOutline;
@@ -81,6 +84,7 @@ public sealed partial class DocumentView : UserControl
         _analysisTimer.Tick += (_, _) => { _analysisTimer.Stop(); Analyze(); };
         _autoSaveTimer.Tick += (_, _) => { _autoSaveTimer.Stop(); AutoSaveRequested?.Invoke(this, EventArgs.Empty); };
         _diskCheckTimer.Tick += async (_, _) => { _diskCheckTimer.Stop(); await CheckDiskAsync(); };
+        ChangedOnDiskBar.CloseButtonClick += async (_, _) => await KeepMyVersionAsync();
 
         ApplySettings(settings);
     }
@@ -155,13 +159,45 @@ public sealed partial class DocumentView : UserControl
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>The tab was closed; the view must not save or show anything any more.</summary>
+    public bool IsClosed => _closed;
+
+    /// <summary>A save is writing the file.</summary>
+    public bool IsSaving => _saveLock.CurrentCount == 0;
+
+    /// <summary>The file changed on disk and the user hasn't yet chosen to reload or keep this version.</summary>
+    public bool HasDiskConflict => ChangedOnDiskBar.IsOpen;
+
+    /// <summary>Saves one at a time; a crash or full disk can't leave the file half written (<see cref="SafeFileWriter"/>).</summary>
     public async Task SaveAsync(string path)
+    {
+        await _saveLock.WaitAsync();
+        try
+        {
+            await WriteFileAsync(path);
+        }
+        finally
+        {
+            _saveLock.Release();
+        }
+    }
+
+    private async Task WriteFileAsync(string path)
     {
         var text = Editor.GetText();
         var format = Format with { LineEnding = LineEnding, HadMixedLineEndings = false };
         var bytes = TextFileCodec.Encode(text, format);
-        _savedHash = SHA256.HashData(bytes);
-        await File.WriteAllBytesAsync(path, bytes);
+        var hash = SHA256.HashData(bytes);
+        _pendingHash = hash;
+        try
+        {
+            await SafeFileWriter.WriteAsync(path, bytes);
+        }
+        finally
+        {
+            _pendingHash = null;
+        }
+        _savedHash = hash;
 
         var pathChanged = !string.Equals(FilePath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
         FilePath = Path.GetFullPath(path);
@@ -244,9 +280,64 @@ public sealed partial class DocumentView : UserControl
     private void OnFileChangedOnDisk(object sender, FileSystemEventArgs e) =>
         DispatcherQueue.TryEnqueue(() => { _diskCheckTimer.Stop(); _diskCheckTimer.Start(); });
 
+    /// <summary>
+    /// Whether the file on disk is still what was last loaded or saved, so an automatic save won't
+    /// overwrite another program's changes. If it changed, shows the changed-on-disk bar.
+    /// </summary>
+    public async Task<bool> DiskMatchesSavedAsync()
+    {
+        if (FilePath is not { } path || _savedHash is not { } expected) return true;
+        byte[]? onDisk;
+        try
+        {
+            onDisk = await HashOnDiskAsync(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false; // Being written by someone else; try at the next pause.
+        }
+        if (onDisk is null || onDisk.AsSpan().SequenceEqual(expected)) return true;
+        ChangedOnDiskBar.IsOpen = true;
+        return false;
+    }
+
+    /// <summary>Starts the auto-save pause again, for an auto-save that came while a save was running.</summary>
+    public void RestartAutoSave()
+    {
+        _autoSaveTimer.Stop();
+        _autoSaveTimer.Start();
+    }
+
+    /// <summary>The SHA-256 of the file's contents, or null if it doesn't exist. Reads off the UI thread.</summary>
+    private static Task<byte[]?> HashOnDiskAsync(string path) =>
+        Task.Run(() => File.Exists(path) ? SHA256.HashData(File.ReadAllBytes(path)) : null);
+
+    /// <summary>
+    /// The user closed the changed-on-disk bar, keeping their version: accept what is on disk now as
+    /// known, so auto-save can go on and the bar doesn't come back until the file changes again.
+    /// </summary>
+    internal async Task KeepMyVersionAsync()
+    {
+        ChangedOnDiskBar.IsOpen = false;
+        if (FilePath is not { } path) return;
+        try
+        {
+            if (await HashOnDiskAsync(path) is { } onDisk) _savedHash = onDisk;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Leave the old hash; the next check shows the bar again.
+        }
+    }
+
     private async Task CheckDiskAsync()
     {
         if (FilePath is null || !File.Exists(FilePath)) return;
+        if (IsSaving)
+        {
+            _diskCheckTimer.Start(); // Our own save is writing; look again once it's done.
+            return;
+        }
         byte[] bytes;
         try
         {
@@ -258,7 +349,9 @@ public sealed partial class DocumentView : UserControl
             return;
         }
 
-        if (_savedHash is not null && SHA256.HashData(bytes).AsSpan().SequenceEqual(_savedHash)) return;
+        var hash = SHA256.HashData(bytes);
+        if (_savedHash is not null && hash.AsSpan().SequenceEqual(_savedHash)) return;
+        if (_pendingHash is not null && hash.AsSpan().SequenceEqual(_pendingHash)) return;
 
         if (!IsDirty)
         {

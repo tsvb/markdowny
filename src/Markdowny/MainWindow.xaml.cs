@@ -63,10 +63,7 @@ public sealed partial class MainWindow : Window
         {
             if (view == ActiveDocument) UpdateStatus();
         };
-        view.AutoSaveRequested += async (_, _) =>
-        {
-            if (view.IsDirty && view.FilePath is not null) await SaveAsync(view);
-        };
+        view.AutoSaveRequested += async (_, _) => await AutoSaveAsync(view);
         view.LocalLinkClicked += async (_, path) => await OpenLocalLinkAsync(path);
         view.ApplyTheme(Root.RequestedTheme);
 
@@ -138,7 +135,26 @@ public sealed partial class MainWindow : Window
         return view;
     }
 
-    public async Task<bool> SaveAsync(DocumentView view, bool saveAs = false)
+    /// <summary>
+    /// Saves a document that has a file, after a pause in typing or when the window loses focus. It
+    /// waits for a save already running, never overwrites changes another program made (the
+    /// changed-on-disk bar asks instead), and shows no dialog if the save fails: the tab stays unsaved.
+    /// </summary>
+    private async Task AutoSaveAsync(DocumentView view)
+    {
+        if (!view.IsDirty || view.FilePath is null) return;
+        if (view.IsSaving)
+        {
+            view.RestartAutoSave();
+            return;
+        }
+        if (view.HasDiskConflict || !await view.DiskMatchesSavedAsync()) return;
+        // The tab may have been closed, or its changes undone, while the file was being read.
+        if (view.IsClosed || !view.IsDirty) return;
+        await SaveAsync(view, quiet: true);
+    }
+
+    public async Task<bool> SaveAsync(DocumentView view, bool saveAs = false, bool quiet = false)
     {
         var path = view.FilePath;
         if (saveAs || path is null)
@@ -161,7 +177,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            await ShowMessageAsync("Couldn't save the file", ex.Message);
+            if (!quiet) await ShowMessageAsync("Couldn't save the file", ex.Message);
             return false;
         }
 
@@ -360,9 +376,9 @@ public sealed partial class MainWindow : Window
     private async void MainWindow_Activated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
     {
         if (args.WindowActivationState != WindowActivationState.Deactivated || !_settings.AutoSave) return;
-        foreach (var view in Documents.Where(d => d.IsDirty && d.FilePath is not null).ToList())
+        foreach (var view in Documents.ToList())
         {
-            await SaveAsync(view);
+            await AutoSaveAsync(view);
         }
     }
 
