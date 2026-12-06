@@ -37,8 +37,8 @@ public sealed partial class SettingsDialog : ContentDialog
         };
         var font = (FontBox.SelectedItem as string ?? FontBox.Text)?.Trim();
         if (!string.IsNullOrEmpty(font)) settings.FontFamily = font;
-        if (!double.IsNaN(FontSizeBox.Value)) settings.FontSize = Math.Clamp(FontSizeBox.Value, 8, 48);
-        if (!double.IsNaN(TabSizeBox.Value)) settings.TabSize = (int)Math.Clamp(TabSizeBox.Value, 1, 8);
+        if (!double.IsNaN(FontSizeBox.Value)) settings.FontSize = Math.Clamp(FontSizeBox.Value, AppSettings.MinFontSize, AppSettings.MaxFontSize);
+        if (!double.IsNaN(TabSizeBox.Value)) settings.TabSize = (int)Math.Clamp(TabSizeBox.Value, AppSettings.MinTabSize, AppSettings.MaxTabSize);
         settings.UseSpacesForTabs = SpacesSwitch.IsOn;
         settings.HighlightCurrentLine = HighlightLineSwitch.IsOn;
         settings.AutoSave = AutoSaveSwitch.IsOn;
