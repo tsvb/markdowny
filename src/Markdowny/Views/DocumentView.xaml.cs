@@ -453,7 +453,7 @@ public sealed partial class DocumentView : UserControl
         _preview.SetColorScheme(theme);
     }
 
-    private async Task RefreshPreviewAsync(string html)
+    private async Task RefreshPreviewAsync(RenderedHtml html)
     {
         try
         {
@@ -546,6 +546,9 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Time the last analysis held the UI thread (used by the self-test).</summary>
     internal TimeSpan LastAnalysisUiTime { get; private set; }
 
+    /// <summary>How long Markdig took to parse and to render in the last analysis that rendered (used by the self-test).</summary>
+    internal (TimeSpan Parse, TimeSpan Render) LastMarkdownTimes { get; private set; }
+
     /// <summary>Analyses stopped because the text changed while they ran (used by the self-test).</summary>
     internal int CancelledAnalysisCount { get; private set; }
 
@@ -594,6 +597,7 @@ public sealed partial class DocumentView : UserControl
         }
         if (_closed || version != _textVersion) return;
         AnalysisWorkerDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (rendered is not null) LastMarkdownTimes = (rendered.ParseTime, rendered.RenderTime);
 
         stopwatch.Restart();
         Stats = stats;

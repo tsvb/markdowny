@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using Markdig;
+using Markdig.Renderers;
 using Markdig.Renderers.Html;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
@@ -12,7 +13,12 @@ namespace Markdowny.Core.Markdown;
 public sealed record OutlineItem(int Level, string Title, int Line, string? Id);
 
 /// <summary>A document's HTML body and outline, from a single parse.</summary>
-public sealed record RenderedMarkdown(string Html, IReadOnlyList<OutlineItem> Outline);
+public sealed record RenderedMarkdown(RenderedHtml Html, IReadOnlyList<OutlineItem> Outline)
+{
+    /// <summary>How long parsing and rendering took (for the self-test's timings).</summary>
+    public TimeSpan ParseTime { get; init; }
+    public TimeSpan RenderTime { get; init; }
+}
 
 /// <summary>Markdig-based rendering, outline extraction, and HTML page building.</summary>
 public static class MarkdownRenderer
@@ -39,10 +45,59 @@ public static class MarkdownRenderer
     public static RenderedMarkdown Render(string markdown, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var document = Markdig.Markdown.Parse(markdown, Pipeline);
+        var parsed = System.Diagnostics.Stopwatch.GetTimestamp();
         cancellationToken.ThrowIfCancellationRequested();
         var outline = BuildOutline(document);
-        return new RenderedMarkdown(Markdig.Markdown.ToHtml(document, Pipeline), outline);
+        var html = RenderGrouped(document, markdown.Length + (markdown.Length / 2));
+        return new RenderedMarkdown(html, outline)
+        {
+            ParseTime = System.Diagnostics.Stopwatch.GetElapsedTime(started, parsed),
+            RenderTime = System.Diagnostics.Stopwatch.GetElapsedTime(parsed),
+        };
+    }
+
+    /// <summary>
+    /// Renders the document's HTML once, noting where each top-level block ends, and groups the
+    /// blocks so that each group closes every element it opens (see <see cref="RenderedHtml"/>).
+    /// </summary>
+    private static RenderedHtml RenderGrouped(MarkdownDocument document, int capacity)
+    {
+        var writer = new CharBufferWriter(capacity);
+        var renderer = new HtmlRenderer(writer);
+        Pipeline.Setup(renderer);
+        var blockEnds = new List<int>(document.Count);
+        renderer.ObjectWriteAfter += (_, item) =>
+        {
+            if (item is Block block && ReferenceEquals(block.Parent, document)) blockEnds.Add(writer.Length);
+        };
+        renderer.Render(document);
+        writer.Flush();
+
+        var buffer = writer.Buffer;
+        var length = writer.Length;
+        var nesting = new HtmlNesting();
+        var starts = new List<int>(blockEnds.Count);
+        var groupStart = 0;
+        var scanned = 0;
+        foreach (var end in blockEnds)
+        {
+            nesting.Scan(buffer.AsSpan(scanned, end - scanned));
+            scanned = end;
+            if (nesting.Failed) return new RenderedHtml(buffer, length, null);
+            // A block that renders nothing (a link reference definition) joins the next group.
+            if (nesting.IsClosed && end > groupStart)
+            {
+                starts.Add(groupStart);
+                groupStart = end;
+            }
+        }
+        nesting.Scan(buffer.AsSpan(scanned, length - scanned));
+        if (nesting.Failed) return new RenderedHtml(buffer, length, null);
+        // Elements still open at the end are closed by the end of the page, so the rest is one group.
+        if (length > groupStart) starts.Add(groupStart);
+        return new RenderedHtml(buffer, length, [.. starts]);
     }
 
     private static IReadOnlyList<OutlineItem> BuildOutline(MarkdownDocument document)

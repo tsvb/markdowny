@@ -423,7 +423,7 @@ public static class SelfTest
     private static async Task CheckIncrementalPreviewAsync(MainWindow window, string folder, Action<string, bool, string> check)
     {
         var path = Path.Combine(folder, "diff.md");
-        const string Start = "# A\n\npara one\n\n- x\n- y\n\npara two\n\n## B\n\nsame\n\nsame\n\nend\n";
+        const string Start = "# A\n\npara one\n\n- x\n- y\n\npara two\n\n## B\n\nsame\n\nsame\n\nSee [the ref][r] and a note[^n].\n\nend\n\n[r]: https://example.com/one\n[^n]: The note.\n";
         await File.WriteAllTextAsync(path, Start);
         var view = (await window.OpenFileAsync(path))!;
         if (!await WaitUntil(() => view.Preview.IsReady, TimeSpan.FromSeconds(20)))
@@ -432,13 +432,16 @@ public static class SelfTest
             return;
         }
 
-        // Whether the preview shows exactly what a full render of the text would show.
+        // Whether the preview shows exactly what a full render of the text would show (apart from
+        // the markers between groups of blocks).
         async Task<bool> MatchesFullRender(string text)
         {
             var expected = PreviewHost.JsString(Core.Markdown.MarkdownRenderer.ToHtml(text));
             var script = "(function () { var t = document.createElement('template'); t.innerHTML = " + expected + ";" +
                 " t.content.querySelectorAll('meta, base, link').forEach(function (e) { e.remove(); });" +
-                " return t.innerHTML === document.getElementById('content').innerHTML; })()";
+                " var c = document.getElementById('content').cloneNode(true), mark = " + PreviewHost.JsString(view.Preview.Marker) + ";" +
+                " Array.prototype.slice.call(c.childNodes).forEach(function (x) { if (x.nodeType === 8 && x.data === mark) x.remove(); });" +
+                " return t.innerHTML === c.innerHTML; })()";
             return await WaitUntilAsync(async () => await view.Preview.EvaluateAsync(script) == "true", TimeSpan.FromSeconds(5));
         }
 
@@ -446,27 +449,62 @@ public static class SelfTest
         await view.Preview.EvaluateAsync("document.querySelector('#content h2').__kept = true");
         var editor = view.TextEditor;
         int Find(string line) => Enumerable.Range(0, editor.NumberOfLines).First(i => editor.GetLineText(i) == line);
+        void Insert(int at, params string[] lines)
+        {
+            foreach (var (i, line) in lines.Index()) editor.AddLine(at + i, line);
+        }
         Action[] steps =
         [
-            () => { editor.AddLine(0, "intro"); editor.AddLine(1, ""); },
+            () => Insert(0, "intro", ""),
             () => editor.SetLineText(Find("para two"), "para *2*"),
             () => editor.DeleteLine(Find("end")),
             () => { var i = Find("same"); editor.DeleteLine(i); editor.DeleteLine(i); },
-            () => { foreach (var (i, line) in new[] { "<div class=\"box\">", "", "inside", "", "</div>", "" }.Index()) editor.AddLine(i, line); },
+            () => Insert(0, "<div class=\"box\">", "", "inside", "", "</div>", ""),
             () => editor.SetLineText(Find("inside"), "inside, edited"),
             () => editor.DeleteLine(Find("</div>")),
             () => editor.DeleteLine(0),
+            // A <details> element around Markdown blocks, edited inside, then closed.
+            () => Insert(Find("## B"), "<details>", "<summary>More</summary>", "", "hidden **one**", "", "</details>", ""),
+            () => editor.SetLineText(Find("hidden **one**"), "hidden **two**"),
+            () => editor.DeleteLine(Find("</details>")),
+            () => Insert(Find("hidden **two**") + 1, "", "</details>"),
+            // A reference definition and a footnote change blocks elsewhere in the document.
+            () => editor.SetLineText(Find("[r]: https://example.com/one"), "[r]: https://example.com/two"),
+            () => editor.SetLineText(Find("[^n]: The note."), "[^n]: The changed note."),
+            // HTML closed in the wrong order isn't split into groups; the whole document is shown.
+            () => Insert(0, "<div>", "", "<span>", "", "</div>", ""),
+            () => editor.SetLineText(Find("para *2*"), "para two again"),
+            () => { var i = Find("<span>"); editor.DeleteLine(i); editor.DeleteLine(i); },
+            // Content at the very end, then deleted again.
+            () => Insert(editor.NumberOfLines - 1, "", "a last paragraph"),
+            () => editor.DeleteLine(Find("a last paragraph")),
         ];
-        var failed = new List<int>();
+        var failed = new List<string>();
+        var kinds = new List<string>();
         for (var i = 0; i < steps.Length; i++)
         {
             steps[i]();
-            if (!await MatchesFullRender(view.GetText())) failed.Add(i + 1);
+            if (!await MatchesFullRender(view.GetText())) failed.Add($"{i + 1}");
+            kinds.Add(view.Preview.LastUpdate.Split(':')[0]);
             // Edits above the heading, and one below it, keep the heading's node.
-            if (i == 2 && await view.Preview.EvaluateAsync("document.querySelector('#content h2').__kept === true") != "true") failed.Add(-1);
+            if (i == 2 && await view.Preview.EvaluateAsync("document.querySelector('#content h2').__kept === true") != "true") failed.Add("kept");
         }
         check("incremental preview: same as a full render after each edit, unchanged blocks kept", failed.Count == 0,
-            failed.Count == 0 ? "" : "failed steps: " + string.Join(", ", failed));
+            (failed.Count == 0 ? "" : "failed steps: " + string.Join(", ", failed) + "; ") + "updates: " + string.Join(", ", kinds));
+        check("incremental preview: edits send only the changed blocks", kinds.Take(14).All(k => k == "partial"), string.Join(", ", kinds));
+        check("incremental preview: misnested HTML shows the whole document", kinds[15] == "whole document", string.Join(", ", kinds));
+        check("incremental preview: back to changed blocks once the HTML is fixed", kinds[^1] == "partial", string.Join(", ", kinds));
+
+        // Content that could redirect the page is removed from changed blocks too.
+        var launchesBefore = ExternalLinks.RequestCount;
+        Insert(Find("## B"), "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid/\">", "", "<base href=\"https://example.invalid/\">", "");
+        var sanitized = await MatchesFullRender(view.GetText());
+        await Task.Delay(1000);
+        var hostile = await view.Preview.EvaluateAsync("document.querySelectorAll('#content meta, #content base').length + '/' + document.baseURI");
+        check("incremental preview: meta and base in an edit are removed and open nothing",
+            sanitized && view.Preview.LastUpdate.StartsWith("partial", StringComparison.Ordinal) && hostile.StartsWith("\"0/https://doc.markdowny/", StringComparison.Ordinal)
+                && ExternalLinks.RequestCount == launchesBefore,
+            $"{view.Preview.LastUpdate}; {hostile}; {ExternalLinks.RequestCount - launchesBefore} launches");
 
         // An image that couldn't load (its file didn't exist yet) is tried again at the next edit.
         editor.AddLine(0, "![late](late.png)");
@@ -602,6 +640,7 @@ public static class SelfTest
         await Task.Delay(1500);
         Perf("open: longest UI stall", $"{stall.Stop():0} ms");
         Perf("open: image requests", $"{PreviewHost.ResourceRequestCount - requestsBefore}");
+        Perf("open: preview update sent", view.Preview.LastUpdate);
 
         // An edit at the top re-renders the whole document.
         requestsBefore = PreviewHost.ResourceRequestCount;
@@ -625,6 +664,8 @@ public static class SelfTest
         var longest = stall.Stop();
         Perf("edit: longest UI stall", $"{longest:0} ms, from {System.Diagnostics.Stopwatch.GetElapsedTime(editAt, stall.LongestEndedAt).TotalMilliseconds - longest:0} ms after the edit");
         Perf("edit: analysis time on the UI thread", $"{view.LastAnalysisUiTime.TotalMilliseconds:0} ms");
+        Perf("edit: Markdown parse, render", $"{view.LastMarkdownTimes.Parse.TotalMilliseconds:0} ms, {view.LastMarkdownTimes.Render.TotalMilliseconds:0} ms");
+        Perf("edit: preview update sent", view.Preview.LastUpdate);
         Perf("edit: preview content update", $"{view.Preview.LastRenderTime.TotalMilliseconds:0} ms");
         Perf("edit: image requests", $"{PreviewHost.ResourceRequestCount - requestsBefore}");
         Perf("edit: garbage collection pauses", $"{(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds:0} ms, {GC.CollectionCount(2) - gen2Before} full collections");
