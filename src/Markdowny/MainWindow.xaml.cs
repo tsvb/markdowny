@@ -522,7 +522,7 @@ public sealed partial class MainWindow : Window
         if (result is null) return;
         try
         {
-            await File.WriteAllTextAsync(result.Path, view.BuildExportHtml(), new UTF8Encoding(false));
+            await File.WriteAllTextAsync(result.Path, await view.BuildExportHtmlAsync(), new UTF8Encoding(false));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
