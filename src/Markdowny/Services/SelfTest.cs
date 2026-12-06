@@ -627,6 +627,7 @@ public static class SelfTest
         await File.WriteAllTextAsync(path, sb.ToString());
         Perf("document", $"{sb.Length / 1024} KB, {section} sections, {images} images");
 
+        Perf("memory before opening", MemoryUse());
         var requestsBefore = PreviewHost.ResourceRequestCount;
         var stall = new UiStallMeter();
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -674,6 +675,7 @@ public static class SelfTest
         Perf("edit: full collections by kind", $"blocking {(blocking.Index > blockingBefore ? $"yes, last paused {blocking.PauseDurations[0].TotalMilliseconds:0} ms, {blocking.Generation}" : "none")}; " +
             $"background {(background.Index > backgroundBefore ? $"yes, paused {background.PauseDurations[0].TotalMilliseconds:0}+{background.PauseDurations[1].TotalMilliseconds:0} ms" : "none")}; " +
             $"heap {GC.GetGCMemoryInfo().HeapSizeBytes / 1048576} MB, LOH {GC.GetGCMemoryInfo().GenerationInfo[3].SizeAfterBytes / 1048576} MB");
+        Perf("memory after the edit", MemoryUse());
         var html = Core.Markdown.MarkdownRenderer.ToHtml(view.GetText());
         var encode = System.Diagnostics.Stopwatch.StartNew();
         _ = PreviewHost.JsString(html);
@@ -701,6 +703,15 @@ public static class SelfTest
 
         view.TextEditor.Undo();
         await window.CloseDocumentAsync(view);
+    }
+
+    /// <summary>The process's private memory and the GC heap's committed memory, and which GC is used.</summary>
+    private static string MemoryUse()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var info = GC.GetGCMemoryInfo();
+        return $"private {process.PrivateMemorySize64 / 1048576} MB, GC heap {info.HeapSizeBytes / 1048576} MB, committed {info.TotalCommittedBytes / 1048576} MB " +
+            $"({(System.Runtime.GCSettings.IsServerGC ? "server" : "workstation")} GC)";
     }
 
     /// <summary>Measures the longest gap between UI-thread ticks, which is how long the UI froze.</summary>
