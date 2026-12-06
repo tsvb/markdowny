@@ -66,6 +66,25 @@ public static class SelfTest
             Check("saving clears the mixed line endings flag", !mixedDoc.Format.HadMixedLineEndings);
             await window.CloseDocumentAsync(mixedDoc);
 
+            // After opening, analysis compares the editor's text with the file's text: a file nobody
+            // edited must stay clean, whatever its line endings or unusual separators.
+            foreach (var (name, content) in new[]
+            {
+                ("clean-crlf.md", "# A\r\n\r\nb\r\n"),
+                ("clean-cr.md", "# A\r\rb\r"),
+                ("clean-lf-no-final.md", "# A\n\nb"),
+                ("clean-separators.md", "a\fb\u2028c\u0085d\u2029e\u000Bf\n\tg\n"),
+            })
+            {
+                var cleanPath = Path.Combine(folder, name);
+                await File.WriteAllTextAsync(cleanPath, content, new UTF8Encoding(false));
+                var cleanDoc = (await window.OpenFileAsync(cleanPath))!;
+                var openedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                var analyzed = await WaitUntil(() => cleanDoc.AnalysisWorkerDoneAt > openedAt, TimeSpan.FromSeconds(5));
+                Check($"not dirty after open and analysis: {name}", analyzed && !cleanDoc.IsDirty, $"analyzed={analyzed} dirty={cleanDoc.IsDirty}");
+                await window.CloseDocumentAsync(cleanDoc);
+            }
+
             // 2. Editing commands through the adapter.
             var view = window.NewDocument();
             await Task.Delay(300);
@@ -190,14 +209,29 @@ public static class SelfTest
             var linkOpened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
             Check("editor link to a .md file opens it in a tab", linkOpened);
             if (linkOpened) await window.CloseDocumentAsync(window.Documents.First(d => d.DisplayName == "other.md"));
+            // A Ctrl+click happens in an editor on screen: wait for the new tab to be shown first.
             var jumpView = window.NewDocument();
+            await WaitUntil(() => jumpView.IsLoaded, TimeSpan.FromSeconds(5));
             jumpView.TextEditor.LoadText("# Top\n\n[down](#second-part)\n\n## Second part\n");
-            jumpView.OpenLinkAt(new TextPos(2, 2));
-            Check("editor #heading link moves to the heading", jumpView.Caret.Line == 4, jumpView.Caret.ToString());
-            // Closed right away, before the tab is shown: this used to crash the app.
+            // An edit (LoadText alone raises no change) makes the text newer than any analysis, so the
+            // outline is built on a worker thread first. The link is now on line 3, the heading on line 5.
+            jumpView.TextEditor.AddLine(0, "intro");
+            // The editor leaves the caret at the end of the text, which is the heading's line: start at the top.
+            jumpView.TextEditor.SetCursorPosition(0, 0);
+            jumpView.OpenLinkAt(new TextPos(3, 2));
+            Check("editor #heading link moves to the heading", await WaitUntil(() => jumpView.Caret.Line == 5, TimeSpan.FromSeconds(5)), jumpView.Caret.ToString());
+            // That outline is kept, so the next jump needs no new one and moves right away.
+            jumpView.TextEditor.SetCursorPosition(0, 0);
+            jumpView.OpenLinkAt(new TextPos(3, 2));
+            Check("editor #heading link reuses the outline it built", jumpView.Caret.Line == 5, jumpView.Caret.ToString());
             await window.CloseDocumentAsync(jumpView);
+
+            // Closed right away, before the tab is shown: this used to crash the app.
+            var unshown = window.NewDocument();
+            unshown.TextEditor.LoadText("# Closed at once\n");
+            await window.CloseDocumentAsync(unshown);
             await Task.Delay(500);
-            Check("tab closed right after opening is released", !window.Documents.Contains(jumpView));
+            Check("tab closed right after opening is released", !window.Documents.Contains(unshown) && !window.Documents.Contains(jumpView));
 
             // 3b. A document from someone else can't make the preview reach other computers or open
             // the browser by itself. (localhost stands in for a remote host.)
@@ -354,7 +388,7 @@ public static class SelfTest
             await CheckIncrementalPreviewAsync(window, folder, Check);
 
             // 5. Timings with a large document: logged for comparison between builds, not checked.
-            await MeasureLargeDocumentAsync(window, folder, log);
+            await MeasureLargeDocumentAsync(window, folder, log, Check);
 
             // 6. Pictures of dialogs that need a person to look at them, when asked for.
             if (screenshots is not null) await SaveDialogPicturesAsync(window, folder, screenshots, Check);
@@ -527,9 +561,10 @@ public static class SelfTest
 
     /// <summary>
     /// Opens a ~2 MB document with 50 images, then edits it, and logs how long the UI thread was
-    /// blocked, how long the preview took, and how many image requests each render made.
+    /// blocked, how long the preview took, and how many image requests each render made. Also
+    /// checks that an edit while the Markdown is rendered cancels that render.
     /// </summary>
-    private static async Task MeasureLargeDocumentAsync(MainWindow window, string folder, StringBuilder log)
+    private static async Task MeasureLargeDocumentAsync(MainWindow window, string folder, StringBuilder log, Action<string, bool, string> check)
     {
         void Perf(string name, string value) => log.Append("PERF ").Append(name).Append(": ").AppendLine(value);
 
@@ -559,6 +594,7 @@ public static class SelfTest
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var view = (await window.OpenFileAsync(path))!;
         Perf("open (OpenFileAsync)", $"{stopwatch.ElapsedMilliseconds} ms");
+        Perf("open: UI thread after reading", $"{view.LastLoadUiTime.TotalMilliseconds:0} ms");
         var shown = await WaitUntilAsync(async () => view.Preview.IsReady &&
             (await view.Preview.EvaluateAsync($"!!document.getElementById('{lastHeadingId}')")) == "true", TimeSpan.FromSeconds(60));
         Perf("open to preview complete", shown ? $"{stopwatch.ElapsedMilliseconds} ms" : "timed out");
@@ -601,6 +637,17 @@ public static class SelfTest
         var encode = System.Diagnostics.Stopwatch.StartNew();
         _ = PreviewHost.JsString(html);
         Perf("edit: encoding the HTML for the page", $"{encode.ElapsedMilliseconds} ms ({html.Length / 1024} KB of HTML)");
+
+        // Typing again while the worker renders cancels that render; the preview shows the newer text.
+        var cancelledBefore = view.CancelledAnalysisCount;
+        var startedBefore = view.AnalysisStartedAt;
+        view.TextEditor.AddLine(0, "# First rewrite");
+        await WaitUntil(() => view.AnalysisStartedAt != startedBefore, TimeSpan.FromSeconds(10));
+        view.TextEditor.AddLine(0, "# Second rewrite");
+        var newest = await WaitUntilAsync(async () =>
+            (await view.Preview.EvaluateAsync("!!document.getElementById('second-rewrite')")) == "true", TimeSpan.FromSeconds(60));
+        check("an edit during a render cancels it; the preview shows the newer text", newest && view.CancelledAnalysisCount > cancelledBefore,
+            $"shown={newest} cancelled={view.CancelledAnalysisCount - cancelledBefore}");
 
         // Previews created for tabs, with the preview on: hidden tabs need none.
         window.NewDocument();

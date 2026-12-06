@@ -80,10 +80,10 @@ public static class TextFileCodec
     public static byte[] Encode(string text, TextFormat format)
     {
         var preamble = format.HasBom ? Bom(format.Encoding) : [];
-        var body = format.Encoding.GetBytes(text);
-        var result = new byte[preamble.Length + body.Length];
+        // One array for BOM and body, so a large document isn't encoded into a second array and copied.
+        var result = new byte[preamble.Length + format.Encoding.GetByteCount(text)];
         preamble.CopyTo(result, 0);
-        body.CopyTo(result, preamble.Length);
+        format.Encoding.GetBytes(text, result.AsSpan(preamble.Length));
         return result;
     }
 

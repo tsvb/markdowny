@@ -46,6 +46,8 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Changes on every edit or load, so analysis results for older text are dropped.</summary>
     private int _textVersion;
     private int _outlineVersion = -1;
+    /// <summary>Cancels the running analysis when the text changes: its result would be dropped anyway.</summary>
+    private CancellationTokenSource? _analysis;
 
     public DocumentView(AppSettings settings, string untitledName)
     {
@@ -143,14 +145,19 @@ public sealed partial class DocumentView : UserControl
     public async Task LoadAsync(string path)
     {
         var bytes = await File.ReadAllBytesAsync(path);
+        // Decoding and hashing stay on the UI thread: at 2 MB they are a small part of LoadText's
+        // time, and a worker thread made opening slower overall (self-test timings).
+        var uiStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var (text, format) = TextFileCodec.Decode(bytes);
         Editor.LoadText(text, autodetectTabsSpaces: true);
         _textVersion++;
+        _analysis?.Cancel();
         Editor.LineEnding = EditorAdapter.FromKind(format.LineEnding);
         Editor.SetCursorPosition(0, 0);
         FilePath = Path.GetFullPath(path);
         Format = format;
-        _savedText = Editor.GetText();
+        // The editor keeps one line ending, so only a file with mixed endings reads back differently.
+        _savedText = format.HadMixedLineEndings ? Editor.GetText() : text;
         _savedHash = SHA256.HashData(bytes);
         _isDirty = false;
         ChangedOnDiskBar.IsOpen = false;
@@ -161,7 +168,11 @@ public sealed partial class DocumentView : UserControl
         _analysisTimer.Stop();
         _analysisTimer.Start();
         StateChanged?.Invoke(this, EventArgs.Empty);
+        LastLoadUiTime = System.Diagnostics.Stopwatch.GetElapsedTime(uiStarted);
     }
+
+    /// <summary>How long the last load held the UI thread after reading the file (used by the self-test).</summary>
+    internal TimeSpan LastLoadUiTime { get; private set; }
 
     /// <summary>The tab was closed; the view must not save or show anything any more.</summary>
     public bool IsClosed => _closed;
@@ -189,9 +200,14 @@ public sealed partial class DocumentView : UserControl
     private async Task WriteFileAsync(string path)
     {
         var text = Editor.GetText();
+        var version = _textVersion;
         var format = Format with { LineEnding = LineEnding, HadMixedLineEndings = false };
-        var bytes = TextFileCodec.Encode(text, format);
-        var hash = SHA256.HashData(bytes);
+        // Encoding and hashing run on a worker thread: auto-save does this at every pause in typing.
+        var (bytes, hash) = await Task.Run(() =>
+        {
+            var bytes = TextFileCodec.Encode(text, format);
+            return (bytes, SHA256.HashData(bytes));
+        });
         _pendingHash = hash;
         try
         {
@@ -207,7 +223,9 @@ public sealed partial class DocumentView : UserControl
         FilePath = Path.GetFullPath(path);
         Format = format;
         _savedText = text;
-        _isDirty = Editor.GetText() != _savedText;
+        // Edited during the save: the analysis that edit scheduled compares the text again (an undo
+        // back to what was saved is clean). A new line ending chosen meanwhile isn't in the file either.
+        _isDirty = version != _textVersion || LineEnding != format.LineEnding;
         ChangedOnDiskBar.IsOpen = false;
         if (pathChanged)
         {
@@ -227,8 +245,14 @@ public sealed partial class DocumentView : UserControl
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public string BuildExportHtml() =>
-        MarkdownRenderer.BuildPage(MarkdownRenderer.ToHtml(Editor.GetText()), Path.GetFileNameWithoutExtension(DisplayName), PreviewHost.Css, forExport: true);
+    /// <summary>The document as a standalone HTML page, rendered on a worker thread.</summary>
+    public Task<string> BuildExportHtmlAsync()
+    {
+        var text = Editor.GetText();
+        var title = Path.GetFileNameWithoutExtension(DisplayName);
+        var css = PreviewHost.Css;
+        return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToHtml(text), title, css, forExport: true));
+    }
 
     private void StartWatching()
     {
@@ -264,6 +288,7 @@ public sealed partial class DocumentView : UserControl
         _closed = true;
         Editor.IsEnabled = false;
         StopWatching();
+        _analysis?.Cancel();
         _analysisTimer.Stop();
         _autoSaveTimer.Stop();
         _diskCheckTimer.Stop();
@@ -314,7 +339,13 @@ public sealed partial class DocumentView : UserControl
 
     /// <summary>The SHA-256 of the file's contents, or null if it doesn't exist. Reads off the UI thread.</summary>
     private static Task<byte[]?> HashOnDiskAsync(string path) =>
-        Task.Run(() => File.Exists(path) ? SHA256.HashData(File.ReadAllBytes(path)) : null);
+        Task.Run(() =>
+        {
+            if (!File.Exists(path)) return null;
+            // Hashed as it is read, so a large file isn't held in memory as one array.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.SequentialScan);
+            return SHA256.HashData(stream);
+        });
 
     /// <summary>
     /// The user closed the changed-on-disk bar, keeping their version: accept what is on disk now as
@@ -342,18 +373,22 @@ public sealed partial class DocumentView : UserControl
             _diskCheckTimer.Start(); // Our own save is writing; look again once it's done.
             return;
         }
-        byte[] bytes;
+        byte[]? hash;
         try
         {
-            bytes = await File.ReadAllBytesAsync(FilePath);
+            hash = await HashOnDiskAsync(FilePath);
         }
         catch (IOException)
         {
             _diskCheckTimer.Start(); // Still being written; try again shortly.
             return;
         }
+        catch (UnauthorizedAccessException)
+        {
+            return; // Can't be read now; the next change on disk checks again.
+        }
 
-        var hash = SHA256.HashData(bytes);
+        if (hash is null || _closed) return;
         if (_savedHash is not null && hash.AsSpan().SequenceEqual(_savedHash)) return;
         if (_pendingHash is not null && hash.AsSpan().SequenceEqual(_pendingHash)) return;
 
@@ -479,6 +514,7 @@ public sealed partial class DocumentView : UserControl
     private void OnTextChanged()
     {
         _textVersion++;
+        _analysis?.Cancel();
         IsDirty = true;
         _analysisTimer.Stop();
         _analysisTimer.Start();
@@ -510,6 +546,9 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Time the last analysis held the UI thread (used by the self-test).</summary>
     internal TimeSpan LastAnalysisUiTime { get; private set; }
 
+    /// <summary>Analyses stopped because the text changed while they ran (used by the self-test).</summary>
+    internal int CancelledAnalysisCount { get; private set; }
+
     private async Task AnalyzeAsync()
     {
         if (_closed) return;
@@ -521,18 +560,38 @@ public sealed partial class DocumentView : UserControl
         var render = _settings.ShowPreview && IsActive;
         // The outline is also needed with only the preview shown: it scrolls the preview to the caret's heading.
         var outline = _settings.ShowPreview || _settings.ShowOutline;
+        _analysis?.Cancel();
+        var cancellation = _analysis = new CancellationTokenSource();
+        var token = cancellation.Token;
         var uiTime = stopwatch.Elapsed;
 
-        var (stats, rendered, headings) = await Task.Run(() =>
+        DocumentStats stats;
+        RenderedMarkdown? rendered;
+        IReadOnlyList<OutlineItem>? headings;
+        try
         {
-            var stats = DocumentStats.Compute(text);
-            if (render)
+            (stats, rendered, headings) = await Task.Run(() =>
             {
-                var result = MarkdownRenderer.Render(text);
-                return (stats, result, result.Outline);
-            }
-            return (stats, (RenderedMarkdown?)null, outline ? MarkdownRenderer.BuildOutline(text) : null);
-        });
+                token.ThrowIfCancellationRequested();
+                var stats = DocumentStats.Compute(text);
+                if (render)
+                {
+                    var result = MarkdownRenderer.Render(text, token);
+                    return (stats, result, result.Outline);
+                }
+                return (stats, (RenderedMarkdown?)null, outline ? MarkdownRenderer.BuildOutline(text) : null);
+            }, token);
+        }
+        catch (OperationCanceledException)
+        {
+            CancelledAnalysisCount++;
+            return; // The text changed (or the tab closed); the next analysis is already scheduled.
+        }
+        finally
+        {
+            if (_analysis == cancellation) _analysis = null;
+            cancellation.Dispose();
+        }
         if (_closed || version != _textVersion) return;
         AnalysisWorkerDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
 
@@ -620,10 +679,7 @@ public sealed partial class DocumentView : UserControl
         if (target.StartsWith('#'))
         {
             // A heading in this document.
-            var id = Uri.UnescapeDataString(target[1..]);
-            var outline = _outlineVersion == _textVersion ? _outline : MarkdownRenderer.BuildOutline(Editor.GetText());
-            var heading = outline.FirstOrDefault(h => h.Id == id);
-            if (heading is not null) GoToLine(heading.Line);
+            _ = GoToHeadingAsync(Uri.UnescapeDataString(target[1..]));
         }
         else if (Uri.TryCreate(target, UriKind.Absolute, out var uri) && !uri.IsFile)
         {
@@ -680,9 +736,34 @@ public sealed partial class DocumentView : UserControl
         FocusEditor();
     }
 
+    /// <summary>
+    /// Moves to the heading with this id. If the outline is older than the text (edits since the last
+    /// analysis, or neither the outline nor the preview is shown), it is built again on a worker thread
+    /// and kept for the next jump.
+    /// </summary>
+    private async Task GoToHeadingAsync(string id)
+    {
+        // If the text changes while the outline is built, its line numbers may be out of date: build
+        // it again, a few times at most (typing that doesn't stop gives up the jump).
+        for (var attempt = 0; _outlineVersion != _textVersion; attempt++)
+        {
+            if (attempt == 3) return;
+            var version = _textVersion;
+            var text = Editor.GetText();
+            var outline = await Task.Run(() => MarkdownRenderer.BuildOutline(text));
+            if (_closed) return;
+            if (version != _textVersion) continue;
+            _outline = outline;
+            _outlineVersion = version;
+        }
+        var heading = _outline.FirstOrDefault(h => h.Id == id);
+        if (heading is not null && !_closed) GoToLine(heading.Line);
+    }
+
     private async Task SyncPreviewScrollAsync()
     {
-        var heading = _outline.LastOrDefault(h => h.Line <= Caret.Line);
+        var caretLine = Caret.Line;
+        var heading = _outline.LastOrDefault(h => h.Line <= caretLine);
         var id = heading?.Id;
         if (id == _lastSyncedHeading) return;
         _lastSyncedHeading = id;

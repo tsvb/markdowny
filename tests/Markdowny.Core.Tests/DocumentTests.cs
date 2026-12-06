@@ -12,6 +12,10 @@ public class TextFileCodecTests
     [InlineData(new byte[] { (byte)'h', (byte)'i', 10, (byte)'x', 10 }, "UTF-8", LineEndingKind.LF)]
     [InlineData(new byte[] { 0xFF, 0xFE, (byte)'h', 0, 13, 0, 10, 0 }, "UTF-16 LE", LineEndingKind.CRLF)]
     [InlineData(new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9, 13, 10 }, "windows-1252", LineEndingKind.CRLF)]
+    [InlineData(new byte[] { 0xFE, 0xFF, 0, (byte)'h', 0, 10 }, "UTF-16 BE", LineEndingKind.LF)]
+    [InlineData(new byte[] { 0xFF, 0xFE, 0, 0, (byte)'h', 0, 0, 0 }, "UTF-32 LE", LineEndingKind.LF)]
+    [InlineData(new byte[] { 0xEF, 0xBB, 0xBF }, "UTF-8 with BOM", LineEndingKind.LF)]
+    [InlineData(new byte[] { 0xF0, 0x9F, 0x98, 0x80, 10, 0xC3, 0xA9 }, "UTF-8", LineEndingKind.LF)]
     public void Round_trips_bytes_exactly(byte[] bytes, string encodingName, LineEndingKind ending)
     {
         var (text, format) = TextFileCodec.Decode(bytes);
@@ -81,6 +85,14 @@ public class MarkdownRendererTests
         Assert.Equal(MarkdownRenderer.ToHtml(markdown), rendered.Html);
         Assert.Equal(MarkdownRenderer.BuildOutline(markdown), rendered.Outline);
         Assert.Contains("id=\"part-two\"", rendered.Html);
+    }
+
+    [Fact]
+    public void Render_stops_when_cancelled()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => MarkdownRenderer.Render("# Title\n", cancellation.Token));
     }
 
     [Fact]

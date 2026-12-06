@@ -32,9 +32,15 @@ public static class MarkdownRenderer
     /// Renders the HTML body and builds the outline from one parse, about half the work of
     /// calling <see cref="ToHtml"/> and <see cref="BuildOutline(string)"/> separately.
     /// </summary>
-    public static RenderedMarkdown Render(string markdown)
+    /// <remarks>
+    /// Markdig can't stop partway through a parse, so <paramref name="cancellationToken"/> is checked
+    /// before parsing and before rendering: newer text skips the rendering half of the work.
+    /// </remarks>
+    public static RenderedMarkdown Render(string markdown, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var document = Markdig.Markdown.Parse(markdown, Pipeline);
+        cancellationToken.ThrowIfCancellationRequested();
         var outline = BuildOutline(document);
         return new RenderedMarkdown(Markdig.Markdown.ToHtml(document, Pipeline), outline);
     }
