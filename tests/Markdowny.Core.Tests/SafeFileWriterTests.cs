@@ -87,9 +87,10 @@ public sealed class SafeFileWriterTests : IDisposable
         {
             File.CreateSymbolicLink(link, target);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && Environment.GetEnvironmentVariable("CI") is null)
         {
-            return; // Creating links needs Developer Mode or an administrator.
+            // Creating links needs Developer Mode or an administrator. CI has both, so there the test must run.
+            return;
         }
         await SafeFileWriter.WriteAsync(link, Encoding.UTF8.GetBytes("new"));
         Assert.NotNull(new FileInfo(link).LinkTarget);
