@@ -26,12 +26,18 @@ public partial class App : Application
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToList();
 
-        // markdowny.exe --self-test [log path]: exercises the real UI and exits with 0 on success.
+        // markdowny.exe --self-test [log path] [--screenshots folder]: exercises the real UI and exits
+        // with 0 on success; with --screenshots it also saves pictures of the dialogs it can't check.
         string? selfTestLog = null;
+        string? screenshots = null;
         var selfTestIndex = arguments.IndexOf("--self-test");
         if (selfTestIndex >= 0)
         {
-            selfTestLog = arguments.ElementAtOrDefault(selfTestIndex + 1) ?? Path.Combine(DataDirectory, "self-test.log");
+            var screenshotsIndex = arguments.IndexOf("--screenshots");
+            if (screenshotsIndex >= 0) screenshots = arguments.ElementAtOrDefault(screenshotsIndex + 1);
+            selfTestLog = arguments.ElementAtOrDefault(selfTestIndex + 1) is { } log && !log.StartsWith("--", StringComparison.Ordinal)
+                ? log
+                : Path.Combine(DataDirectory, "self-test.log");
             arguments.Clear();
             ExternalLinks.Suppress = true;
         }
@@ -46,7 +52,7 @@ public partial class App : Application
         if (selfTestLog is not null)
         {
             _window.SuppressDialogs = true;
-            var exitCode = await SelfTest.RunAsync(_window, selfTestLog);
+            var exitCode = await SelfTest.RunAsync(_window, selfTestLog, screenshots);
             try
             {
                 Directory.Delete(settingsDirectory, recursive: true);

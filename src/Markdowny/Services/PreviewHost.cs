@@ -54,6 +54,8 @@ public sealed class PreviewHost(WebView2 webView)
     private int _renderSequence;
     private string _lastHtml = string.Empty;
     private string _lastBase = string.Empty;
+    // The base URL of the last content actually shown; a render that was superseded never showed its own.
+    private string _shownBase = string.Empty;
 
     public bool IsReady { get; private set; }
 
@@ -68,6 +70,9 @@ public sealed class PreviewHost(WebView2 webView)
 
     /// <summary>A link to a local file or folder was clicked (the path, not yet checked to exist).</summary>
     public event EventHandler<string>? LocalLinkClicked;
+
+    /// <summary>A link to a file the document may not reach (on another computer, for example) was clicked; it isn't followed (see <see cref="PreviewPaths.IsAllowedPath"/>).</summary>
+    public event EventHandler<string>? BlockedLinkClicked;
 
     /// <summary>WebView2 keeps its profile in %LOCALAPPDATA%\markdowny\WebView2 (not beside the exe, which may be read-only).</summary>
     public static Task<CoreWebView2Environment> GetEnvironmentAsync() =>
@@ -137,6 +142,7 @@ public sealed class PreviewHost(WebView2 webView)
         _page = page;
         _lastHtml = string.Empty;
         _lastBase = string.Empty;
+        _shownBase = string.Empty;
         core.Navigate(_expectedNavigation);
         await loaded.Task;
     }
@@ -162,33 +168,56 @@ public sealed class PreviewHost(WebView2 webView)
         await LoadPageAsync();
         var baseHref = PreviewPaths.BaseHrefFor(_documentPath is null ? null : Path.GetDirectoryName(_documentPath));
         if (html == _lastHtml && baseHref == _lastBase) return;
+        // Relative links and images resolve differently against a new folder, so every node is replaced.
+        var replaceAll = baseHref != _shownBase;
         _lastHtml = html;
         _lastBase = baseHref;
         var sequence = ++_renderSequence;
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         // Encoding a long document takes a while, so it is done on a worker thread. A newer render
         // started meanwhile wins: this one must not replace it with older content.
-        var script = await Task.Run(() => RenderScript(html, baseHref));
+        var script = await Task.Run(() => RenderScript(html, baseHref, replaceAll));
         if (sequence != _renderSequence) return;
+        ScriptBuiltAt = System.Diagnostics.Stopwatch.GetTimestamp();
         await webView.CoreWebView2.ExecuteScriptAsync(script);
+        _shownBase = baseHref;
         LastRenderTime = stopwatch.Elapsed;
+        RenderDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
     }
 
     /// <summary>
     /// The script that shows new content. The HTML is parsed in an inert &lt;template&gt; (nothing
-    /// in it loads or runs), elements that could redirect the page or change how its URLs resolve
-    /// are removed, and the rest is shown.
+    /// in it loads or runs), and elements that could redirect the page or change how its URLs resolve
+    /// are removed. Then only the top-level nodes that differ from what is shown are replaced: the
+    /// nodes that match at the start and at the end stay, so the page keeps their layout and an edit
+    /// to a long document doesn't lay out all of it again. Images that failed to load are tried again,
+    /// as they were when every node was replaced (the file may exist now). <paramref name="replaceAll"/>
+    /// replaces everything, for a new base URL.
     /// </summary>
-    private static string RenderScript(string html, string baseHref) =>
-        "(function (html, base) {" +
+    internal static string RenderScript(string html, string baseHref, bool replaceAll = false) =>
+        "(function (html, base, all) {" +
         " document.querySelector('base').href = base;" +
         " var t = document.createElement('template'); t.innerHTML = html;" +
         " t.content.querySelectorAll('meta, base, link').forEach(function (e) { e.remove(); });" +
-        " document.getElementById('content').replaceChildren(t.content);" +
-        $"}})({JsString(html)}, {JsString(baseHref)});";
+        " var c = document.getElementById('content');" +
+        " if (all) { c.replaceChildren(t.content); return; }" +
+        " var o = c.childNodes, n = t.content.childNodes, ol = o.length, nl = n.length, s = 0, e = 0;" +
+        " while (s < ol && s < nl && o[s].isEqualNode(n[s])) s++;" +
+        " while (e < ol - s && e < nl - s && o[ol - 1 - e].isEqualNode(n[nl - 1 - e])) e++;" +
+        " var before = e > 0 ? o[ol - e] : null;" +
+        " var add = Array.prototype.slice.call(n, s, nl - e);" +
+        " for (var i = ol - e - 1; i >= s; i--) c.removeChild(o[i]);" +
+        " var f = document.createDocumentFragment(); add.forEach(function (x) { f.appendChild(x); });" +
+        " c.insertBefore(f, before);" +
+        " c.querySelectorAll('img').forEach(function (i) { var s = i.getAttribute('src'); if (s && i.complete && i.naturalWidth === 0) i.setAttribute('src', s); });" +
+        $"}})({JsString(html)}, {JsString(baseHref)}, {(replaceAll ? "true" : "false")});";
 
     /// <summary>How long the last content update took in the page (used by the self-test).</summary>
     internal TimeSpan LastRenderTime { get; private set; }
+
+    /// <summary>Timestamps of the last content update, for the self-test's timings.</summary>
+    internal long ScriptBuiltAt { get; private set; }
+    internal long RenderDoneAt { get; private set; }
 
     public async Task ScrollToHeadingAsync(string? id)
     {
@@ -296,7 +325,15 @@ public sealed class PreviewHost(WebView2 webView)
             if (fragment is not null) _ = ScrollToHeadingAsync(fragment);
             return;
         }
-        if (path is not null && PreviewPaths.IsAllowedPath(path, _documentPath)) LocalLinkClicked?.Invoke(this, path);
+        if (path is null) return;
+        if (PreviewPaths.IsAllowedPath(path, _documentPath))
+        {
+            LocalLinkClicked?.Invoke(this, path);
+        }
+        else
+        {
+            BlockedLinkClicked?.Invoke(this, path);
+        }
     }
 
     private static string LoadCss()

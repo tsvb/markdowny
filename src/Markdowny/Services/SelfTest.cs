@@ -2,6 +2,8 @@ using System.Text;
 using Markdowny.Core.Editing;
 using Markdowny.Editor;
 using Markdowny.Views;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using TextControlBoxNS;
 
 namespace Markdowny.Services;
@@ -14,7 +16,7 @@ public static class SelfTest
 {
     private const string OnePixelPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-    public static async Task<int> RunAsync(MainWindow window, string logPath)
+    public static async Task<int> RunAsync(MainWindow window, string logPath, string? screenshots = null)
     {
         var log = new StringBuilder();
         var failures = 0;
@@ -203,7 +205,9 @@ public static class SelfTest
             await File.WriteAllTextAsync(hostilePath,
                 "# Hostile\n\n![unc](https://doc.markdowny/UNC/localhost/markdowny-selftest-share/a.png)\n\n" +
                 "![relative unc](" + string.Concat(Enumerable.Repeat("../", 16)) + "UNC/localhost/markdowny-selftest-share/b.png)\n\n" +
-                "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid/\">\n");
+                "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid/\">\n\n" +
+                "[share link](" + string.Concat(Enumerable.Repeat("../", 16)) + "UNC/localhost/markdowny-selftest-share/c.md)\n\n" +
+                "[editor share link](\\\\localhost\\markdowny-selftest-share\\d.md)\n");
             var launchesBefore = ExternalLinks.RequestCount;
             var probes = new System.Collections.Concurrent.ConcurrentQueue<string>();
             PreviewHost.ProbedPaths = probes;
@@ -217,6 +221,19 @@ public static class SelfTest
                 Check("meta refresh in a document opens nothing", ExternalLinks.RequestCount == launchesBefore, $"{ExternalLinks.RequestCount - launchesBefore} launch requests");
                 var metas = await hostile.Preview.EvaluateAsync("document.querySelectorAll('#content meta').length");
                 Check("meta elements are removed from previewed content", metas == "0", metas);
+
+                // Clicking a link to another computer isn't followed, and says so (the message is suppressed here).
+                var blocked = new List<string>();
+                hostile.BlockedLinkClicked += (_, p) => blocked.Add(p);
+                var tabsBefore = window.Documents.Count();
+                await hostile.Preview.EvaluateAsync("document.querySelector('a').click()");
+                var shareLine = Enumerable.Range(0, hostile.TextEditor.NumberOfLines).First(i => hostile.TextEditor.GetLineText(i).StartsWith("[editor share link]"));
+                hostile.OpenLinkAt(new TextPos(shareLine, 3));
+                await WaitUntil(() => blocked.Count >= 2, TimeSpan.FromSeconds(5));
+                var shareProbes = probes.Where(p => p.StartsWith(@"\\", StringComparison.Ordinal)).ToList();
+                Check("links to another computer aren't followed, in the preview or the editor",
+                    blocked.Count == 2 && blocked.All(p => p.StartsWith(@"\\localhost\", StringComparison.OrdinalIgnoreCase)) && window.Documents.Count() == tabsBefore && shareProbes.Count == 0,
+                    string.Join(" | ", blocked));
             }
             else
             {
@@ -333,8 +350,14 @@ public static class SelfTest
                 string.Join(" ", burst.Select(b => $"{b.DisplayName}={b.Preview.IsReady}")));
             foreach (var b in burst) await window.CloseDocumentAsync(b);
 
+            // The preview replaces only the blocks an edit changed, and ends up the same as a full render.
+            await CheckIncrementalPreviewAsync(window, folder, Check);
+
             // 5. Timings with a large document: logged for comparison between builds, not checked.
             await MeasureLargeDocumentAsync(window, folder, log);
+
+            // 6. Pictures of dialogs that need a person to look at them, when asked for.
+            if (screenshots is not null) await SaveDialogPicturesAsync(window, folder, screenshots, Check);
         }
         catch (Exception ex)
         {
@@ -361,6 +384,145 @@ public static class SelfTest
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logPath))!);
         File.WriteAllText(logPath, log.ToString());
         return failures == 0 ? 0 : 1;
+    }
+
+    private static async Task CheckIncrementalPreviewAsync(MainWindow window, string folder, Action<string, bool, string> check)
+    {
+        var path = Path.Combine(folder, "diff.md");
+        const string Start = "# A\n\npara one\n\n- x\n- y\n\npara two\n\n## B\n\nsame\n\nsame\n\nend\n";
+        await File.WriteAllTextAsync(path, Start);
+        var view = (await window.OpenFileAsync(path))!;
+        if (!await WaitUntil(() => view.Preview.IsReady, TimeSpan.FromSeconds(20)))
+        {
+            check("incremental preview: preview ready", false, "");
+            return;
+        }
+
+        // Whether the preview shows exactly what a full render of the text would show.
+        async Task<bool> MatchesFullRender(string text)
+        {
+            var expected = PreviewHost.JsString(Core.Markdown.MarkdownRenderer.ToHtml(text));
+            var script = "(function () { var t = document.createElement('template'); t.innerHTML = " + expected + ";" +
+                " t.content.querySelectorAll('meta, base, link').forEach(function (e) { e.remove(); });" +
+                " return t.innerHTML === document.getElementById('content').innerHTML; })()";
+            return await WaitUntilAsync(async () => await view.Preview.EvaluateAsync(script) == "true", TimeSpan.FromSeconds(5));
+        }
+
+        check("incremental preview: first render", await MatchesFullRender(Start), "");
+        await view.Preview.EvaluateAsync("document.querySelector('#content h2').__kept = true");
+        var editor = view.TextEditor;
+        int Find(string line) => Enumerable.Range(0, editor.NumberOfLines).First(i => editor.GetLineText(i) == line);
+        Action[] steps =
+        [
+            () => { editor.AddLine(0, "intro"); editor.AddLine(1, ""); },
+            () => editor.SetLineText(Find("para two"), "para *2*"),
+            () => editor.DeleteLine(Find("end")),
+            () => { var i = Find("same"); editor.DeleteLine(i); editor.DeleteLine(i); },
+            () => { foreach (var (i, line) in new[] { "<div class=\"box\">", "", "inside", "", "</div>", "" }.Index()) editor.AddLine(i, line); },
+            () => editor.SetLineText(Find("inside"), "inside, edited"),
+            () => editor.DeleteLine(Find("</div>")),
+            () => editor.DeleteLine(0),
+        ];
+        var failed = new List<int>();
+        for (var i = 0; i < steps.Length; i++)
+        {
+            steps[i]();
+            if (!await MatchesFullRender(view.GetText())) failed.Add(i + 1);
+            // Edits above the heading, and one below it, keep the heading's node.
+            if (i == 2 && await view.Preview.EvaluateAsync("document.querySelector('#content h2').__kept === true") != "true") failed.Add(-1);
+        }
+        check("incremental preview: same as a full render after each edit, unchanged blocks kept", failed.Count == 0,
+            failed.Count == 0 ? "" : "failed steps: " + string.Join(", ", failed));
+
+        // An image that couldn't load (its file didn't exist yet) is tried again at the next edit.
+        editor.AddLine(0, "![late](late.png)");
+        editor.AddLine(1, "");
+        await MatchesFullRender(view.GetText());
+        await Task.Delay(1000);
+        await File.WriteAllBytesAsync(Path.Combine(folder, "late.png"), Convert.FromBase64String(OnePixelPng));
+        editor.AddLine(editor.NumberOfLines - 1, "a new last paragraph");
+        var lateLoaded = await WaitUntilAsync(async () => await view.Preview.EvaluateAsync(
+            "(function(){var i=document.querySelector('#content img[src=\"late.png\"]');return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
+        check("incremental preview: an image that failed to load is tried again at the next edit", lateLoaded, "");
+
+        // Saved into another folder (which has no late.png): relative images now resolve there.
+        var subfolder = Directory.CreateDirectory(Path.Combine(folder, "moved")).FullName;
+        await view.SaveAsync(Path.Combine(subfolder, "diff.md"));
+        editor.AddLine(editor.NumberOfLines - 1, "after the move");
+        await MatchesFullRender(view.GetText());
+        var movedBroken = await WaitUntilAsync(async () => await view.Preview.EvaluateAsync(
+            "(function(){var i=document.querySelector('#content img[src=\"late.png\"]');return !!(i && i.complete && i.naturalWidth === 0 && i.src.indexOf('/moved/') > 0);})()") == "true", TimeSpan.FromSeconds(5));
+        check("incremental preview: after saving to another folder, images resolve against it", movedBroken, "");
+        await window.CloseDocumentAsync(view);
+    }
+
+    /// <summary>
+    /// Shows the open-file prompt for a binary file and the settings dialog, saves a picture of each
+    /// in <paramref name="target"/>, and closes them. Uses the self-test's temporary settings.
+    /// </summary>
+    private static async Task SaveDialogPicturesAsync(MainWindow window, string folder, string target, Action<string, bool, string> check)
+    {
+        Directory.CreateDirectory(target);
+        var root = window.Content.XamlRoot;
+        ContentDialog? OpenDialog() => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
+            .Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
+
+        // The prompt before opening a file that doesn't look like text; closing it cancels the open.
+        var binaryPath = Path.Combine(folder, "picture.bin");
+        await File.WriteAllBytesAsync(binaryPath, [0x50, 0x4B, 0x03, 0x04, 0x00, 0x00, 0x01, 0x02]);
+        window.SuppressDialogs = false;
+        try
+        {
+            var opening = window.OpenFileAsync(binaryPath);
+            var shown = await WaitUntil(() => OpenDialog() is not null, TimeSpan.FromSeconds(5));
+            if (shown)
+            {
+                await Task.Delay(600); // The opening animation.
+                await SavePictureAsync(OpenDialog()!, Path.Combine(target, "open-binary-prompt.png"));
+                OpenDialog()!.Hide();
+            }
+            var opened = await opening;
+            check("picture: open-file prompt for a binary file", shown && opened is null, "");
+        }
+        finally
+        {
+            window.SuppressDialogs = true;
+        }
+
+        // The settings dialog, at the top and scrolled to the web images switch.
+        var settings = new SettingsDialog(App.Settings) { XamlRoot = root, RequestedTheme = ((FrameworkElement)window.Content).RequestedTheme };
+        var showing = settings.ShowAsync();
+        await Task.Delay(800);
+        await SavePictureAsync(settings, Path.Combine(target, "settings-top.png"));
+        if (settings.FindName("RemoteImagesSwitch") is FrameworkElement remote)
+        {
+            remote.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
+            await Task.Delay(500);
+            await SavePictureAsync(settings, Path.Combine(target, "settings-web-images.png"));
+        }
+        settings.Hide();
+        await showing;
+        check("picture: settings dialog", File.Exists(Path.Combine(target, "settings-web-images.png")), target);
+    }
+
+    private static async Task SavePictureAsync(UIElement element, string path)
+    {
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+        await bitmap.RenderAsync(element);
+        var pixels = await bitmap.GetPixelsAsync();
+        using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
+        encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+            (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(pixels));
+        await encoder.FlushAsync();
+        var bytes = new byte[stream.Size];
+        stream.Seek(0);
+        using (var reader = new Windows.Storage.Streams.DataReader(stream.GetInputStreamAt(0)))
+        {
+            await reader.LoadAsync((uint)stream.Size);
+            reader.ReadBytes(bytes);
+        }
+        await File.WriteAllBytesAsync(path, bytes);
     }
 
     /// <summary>
@@ -409,20 +571,32 @@ public static class SelfTest
         requestsBefore = PreviewHost.ResourceRequestCount;
         var gcPauseBefore = GC.GetTotalPauseDuration();
         var gen2Before = GC.CollectionCount(2);
+        var blockingBefore = GC.GetGCMemoryInfo(GCKind.FullBlocking).Index;
+        var backgroundBefore = GC.GetGCMemoryInfo(GCKind.Background).Index;
         stall = new UiStallMeter();
         stopwatch.Restart();
+        var editAt = System.Diagnostics.Stopwatch.GetTimestamp();
         view.TextEditor.AddLine(0, "# Edited marker");
         Perf("edit: the editor's own change", $"{stopwatch.ElapsedMilliseconds} ms");
         var updated = await WaitUntilAsync(async () =>
             (await view.Preview.EvaluateAsync("!!document.getElementById('edited-marker')")) == "true", TimeSpan.FromSeconds(60));
         Perf("edit to preview updated", updated ? $"{stopwatch.ElapsedMilliseconds} ms" : "timed out");
         if (!updated) return;
+        string At(long t) => $"{System.Diagnostics.Stopwatch.GetElapsedTime(editAt, t).TotalMilliseconds:0} ms";
+        Perf("edit: stages after the edit", $"analysis starts {At(view.AnalysisStartedAt)}, Markdown rendered {At(view.AnalysisWorkerDoneAt)}, " +
+            $"script built {At(view.Preview.ScriptBuiltAt)}, page updated {At(view.Preview.RenderDoneAt)}");
         await Task.Delay(1500);
-        Perf("edit: longest UI stall", $"{stall.Stop():0} ms");
+        var longest = stall.Stop();
+        Perf("edit: longest UI stall", $"{longest:0} ms, from {System.Diagnostics.Stopwatch.GetElapsedTime(editAt, stall.LongestEndedAt).TotalMilliseconds - longest:0} ms after the edit");
         Perf("edit: analysis time on the UI thread", $"{view.LastAnalysisUiTime.TotalMilliseconds:0} ms");
         Perf("edit: preview content update", $"{view.Preview.LastRenderTime.TotalMilliseconds:0} ms");
         Perf("edit: image requests", $"{PreviewHost.ResourceRequestCount - requestsBefore}");
         Perf("edit: garbage collection pauses", $"{(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds:0} ms, {GC.CollectionCount(2) - gen2Before} full collections");
+        var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+        var background = GC.GetGCMemoryInfo(GCKind.Background);
+        Perf("edit: full collections by kind", $"blocking {(blocking.Index > blockingBefore ? $"yes, last paused {blocking.PauseDurations[0].TotalMilliseconds:0} ms, {blocking.Generation}" : "none")}; " +
+            $"background {(background.Index > backgroundBefore ? $"yes, paused {background.PauseDurations[0].TotalMilliseconds:0}+{background.PauseDurations[1].TotalMilliseconds:0} ms" : "none")}; " +
+            $"heap {GC.GetGCMemoryInfo().HeapSizeBytes / 1048576} MB, LOH {GC.GetGCMemoryInfo().GenerationInfo[3].SizeAfterBytes / 1048576} MB");
         var html = Core.Markdown.MarkdownRenderer.ToHtml(view.GetText());
         var encode = System.Diagnostics.Stopwatch.StartNew();
         _ = PreviewHost.JsString(html);
@@ -449,6 +623,9 @@ public static class SelfTest
         private bool _stopped;
         private double _longest;
 
+        /// <summary>When the longest stall ended (a <see cref="System.Diagnostics.Stopwatch"/> timestamp).</summary>
+        public long LongestEndedAt { get; private set; }
+
         public UiStallMeter() => _loop = RunAsync();
 
         private async Task RunAsync()
@@ -458,7 +635,11 @@ public static class SelfTest
             {
                 await Task.Delay(1);
                 var now = _clock.Elapsed;
-                _longest = Math.Max(_longest, (now - last).TotalMilliseconds);
+                if ((now - last).TotalMilliseconds > _longest)
+                {
+                    _longest = (now - last).TotalMilliseconds;
+                    LongestEndedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
                 last = now;
             }
         }

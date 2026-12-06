@@ -65,6 +65,9 @@ public sealed partial class MainWindow : Window
         };
         view.AutoSaveRequested += async (_, _) => await AutoSaveAsync(view);
         view.LocalLinkClicked += async (_, path) => await OpenLocalLinkAsync(path);
+        view.BlockedLinkClicked += async (_, path) => await ShowMessageAsync("Link not opened",
+            "markdowny only follows links to files on this computer or on the same network share as the document. " +
+            $"This link points somewhere else:\n\n{path}\n\nIf you trust it, open it from File Explorer.");
         view.ApplyTheme(Root.RequestedTheme);
 
         Tabs.TabItems.Add(tab);
