@@ -26,6 +26,8 @@
       20 collections and 200 ms of pauses, during which the UI thread waits too; with this, about 50 ms.
     -->
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <!-- Program.Main decides whether this markdowny opens a window before any UI starts (see SingleInstance). -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

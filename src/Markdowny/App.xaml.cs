@@ -52,6 +52,8 @@ public partial class App : Application
 
         _window = new MainWindow(Settings);
         _window.Activate();
+        // Files sent by markdowny processes started meanwhile (they waited for the window) open here.
+        SingleInstance.Primary?.Accept(_window.DispatcherQueue, _window.OpenFromOtherInstance);
 
         if (selfTestLog is not null)
         {

@@ -396,6 +396,9 @@ public static class SelfTest
             // A preview is released when its tab closes, and comes back when its browser process ends.
             await CheckPreviewLifetimeAsync(window, folder, Check, screenshots);
 
+            // A markdowny started while this one runs hands its files over and exits.
+            await CheckSingleInstanceAsync(window, folder, Check);
+
             // 5. Timings with a large document: logged for comparison between builds, not checked.
             await MeasureLargeDocumentAsync(window, folder, log, Check);
 
@@ -760,6 +763,105 @@ public static class SelfTest
             if (FindDescendant<T>(child, name) is { } found) return found;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Real markdowny processes, started as File Explorer would, open their files here and exit:
+    /// alone, with a relative path, several at once, and while this window refuses (closing).
+    /// </summary>
+    private static async Task CheckSingleInstanceAsync(MainWindow window, string folder, Action<string, bool, string> check)
+    {
+        var name = $"markdowny-selftest-{Guid.NewGuid():N}";
+        var instance = SingleInstance.TryClaim(name);
+        if (instance is null)
+        {
+            check("single instance: claim a test instance", false, name);
+            return;
+        }
+        var opened = new List<string>();
+        instance.Accept(window.DispatcherQueue, paths =>
+        {
+            opened.AddRange(paths);
+            return window.OpenFromOtherInstance(paths);
+        });
+        int TabsFor(string path) => window.Documents.Count(d => string.Equals(d.FilePath, path, StringComparison.OrdinalIgnoreCase));
+        var one = Path.Combine(folder, "sent-one.md");
+        var sub = Path.Combine(folder, "sub");
+        var relative = Path.Combine(sub, "relative.md");
+        var many = Enumerable.Range(1, 5).Select(i => Path.Combine(folder, $"many{i}.md")).ToList();
+        try
+        {
+            await File.WriteAllTextAsync(one, "# One\n");
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var code = await RunMarkdownyAsync(name, folder, one);
+            var shown = await WaitUntil(() => TabsFor(one) == 1, TimeSpan.FromSeconds(5));
+            check("a file opened in a second markdowny opens as a tab here, and that markdowny exits",
+                code == 0 && shown && window.ActiveDocument?.FilePath == one, $"exit {code} after {stopwatch.ElapsedMilliseconds} ms, tabs {TabsFor(one)}");
+
+            // A relative path is resolved in the folder the second markdowny was started in, not this one's.
+            Directory.CreateDirectory(sub);
+            await File.WriteAllTextAsync(relative, "# Relative\n");
+            code = await RunMarkdownyAsync(name, sub, "relative.md");
+            check("a relative path is resolved where that markdowny started",
+                code == 0 && await WaitUntil(() => TabsFor(relative) == 1, TimeSpan.FromSeconds(5)), $"exit {code}; sent {string.Join(" | ", opened)}");
+
+            // A selection of files opened from File Explorer starts one markdowny per file, all at once.
+            foreach (var path in many) await File.WriteAllTextAsync(path, "# Many\n");
+            var codes = await Task.WhenAll(many.Append(many[0]).Select(path => RunMarkdownyAsync(name, folder, path)));
+            var allOnce = await WaitUntil(() => many.All(path => TabsFor(path) == 1), TimeSpan.FromSeconds(10));
+            await Task.Delay(500);
+            check("six markdowny processes at once: each file opens once, and they all exit",
+                codes.All(c => c == 0) && allOnce && many.All(path => TabsFor(path) == 1),
+                $"exits {string.Join(",", codes)}; tabs {string.Join(",", many.Select(TabsFor))}");
+
+            // While this window refuses (it is closing), a new markdowny waits rather than open a second
+            // window, and takes over once this one lets go.
+            instance.Accept(window.DispatcherQueue, _ => false);
+            var waiting = RunMarkdownyAsync(name, folder, one);
+            await Task.Delay(2000);
+            var stillWaiting = !waiting.IsCompleted;
+            instance.Stop();
+            code = await waiting;
+            check("while this window closes, a new markdowny waits, then opens its own", stillWaiting && code == 3, $"waited={stillWaiting} exit {code}");
+        }
+        finally
+        {
+            instance.Stop();
+            var sent = many.Append(one).Append(relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var view in window.Documents.Where(d => d.FilePath is { } path && sent.Contains(path)).ToList())
+            {
+                await window.CloseDocumentAsync(view);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts markdowny as File Explorer or a command line would, aimed at the test instance, and
+    /// returns its exit code: 0 handed over, 3 would have opened a window as the first markdowny,
+    /// 2 couldn't reach this one, -1 killed after 30 seconds.
+    /// </summary>
+    private static async Task<int> RunMarkdownyAsync(string instanceName, string workingDirectory, params string[] arguments)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+        };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        start.Environment[SingleInstance.TestNameVariable] = instanceName;
+        using var process = System.Diagnostics.Process.Start(start)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+            return process.ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            // The CI script waits for every process the self-test started.
+            process.Kill(entireProcessTree: true);
+            return -1;
+        }
     }
 
     /// <summary>
