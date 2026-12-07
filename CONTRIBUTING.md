@@ -20,6 +20,20 @@ Thanks for helping. Bug reports, ideas, and pull requests are welcome.
   self-test in `src/Markdowny/Services/SelfTest.cs`. Extend it when you change those areas, and
   run it with `Markdowny.exe --self-test <log path>`.
 
+## Icon and graphics
+
+The app icon, logo, README banners, and GitHub social preview are drawn in code by
+`tools/brand/Brand.cs`. To change them, edit that file and run, from the repository root:
+
+```powershell
+dotnet run tools/brand/Brand.cs
+```
+
+It writes `src/Markdowny/Assets/AppIcon.ico` and `docs/brand/`, using Microsoft Edge (headless) to
+turn SVG into PNG. Commit what it writes: pictures can differ slightly between Edge versions and
+installed fonts, so CI doesn't run it. The social preview is uploaded by hand, in the repository's
+settings on GitHub.
+
 ## Pull requests
 
 - Keep each pull request focused on one change and describe how you tested it.

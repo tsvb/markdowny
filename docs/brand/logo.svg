@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs>
+  <linearGradient id="m-tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5157E0"/><stop offset="1" stop-color="#26267A"/></linearGradient>
+  <linearGradient id="m-vane" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#D6DBFF"/></linearGradient>
+  <mask id="m-splits" maskUnits="userSpaceOnUse" x="-200" y="-200" width="400" height="400">
+    <rect x="-200" y="-200" width="400" height="400" fill="#fff"/>
+    <path d="M50 -30 L44 -20 L14 -4 Z" fill="#000"/><path d="M48 10 L42 18 L12 26 Z" fill="#000"/><path d="M-32 -44 L-31 -36 L-8 -22 Z" fill="#000"/>
+  </mask>
+</defs>
+<rect x="16" y="16" width="224" height="224" rx="52" fill="url(#m-tile)"/>
+<g transform="translate(128 124) rotate(36) scale(1)"><path d="M-2 60 C-12 64 -22 62 -28 54 M0 64 C-8 72 -18 76 -26 74 M2 62 C12 66 22 64 28 56 M2 66 C10 74 20 78 28 76" stroke="#E4E7FF" stroke-width="4" stroke-linecap="round" fill="none"/><path mask="url(#m-splits)" fill="url(#m-vane)" d="M0 58 C-14 50 -26 34 -29 10 C-32 -18 -30 -52 -20 -80 C-14 -94 -6 -104 2 -108 C14 -100 30 -82 40 -56 C50 -28 50 6 40 30 C32 48 18 58 0 58 Z"/><path d="M1 -100 C4 -40 4 30 0 112" stroke="#3A3C9E" stroke-width="5" stroke-linecap="round" fill="none"/></g>
+</svg>
