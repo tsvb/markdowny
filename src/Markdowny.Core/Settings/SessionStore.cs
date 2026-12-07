@@ -65,6 +65,20 @@ public sealed class SessionStore(string directory)
         TryDelete(Path.Combine(CopiesDirectory, file.Copy));
     }
 
+    /// <summary>Forgets the session and deletes every copy (reopening files was turned off).</summary>
+    public void Clear()
+    {
+        TryDelete(IndexPath);
+        try
+        {
+            if (Directory.Exists(CopiesDirectory)) Directory.Delete(CopiesDirectory, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Copies nothing names any more; the next save removes them.
+        }
+    }
+
     /// <summary>
     /// Replaces the session with these files, each with a copy of its saved text (null keeps no
     /// copy). The new copies are written before the list that names them, and the old ones are

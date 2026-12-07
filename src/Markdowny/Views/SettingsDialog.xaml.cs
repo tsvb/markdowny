@@ -24,6 +24,7 @@ public sealed partial class SettingsDialog : ContentDialog
         SpacesSwitch.IsOn = settings.UseSpacesForTabs;
         HighlightLineSwitch.IsOn = settings.HighlightCurrentLine;
         AutoSaveSwitch.IsOn = settings.AutoSave;
+        ReopenFilesSwitch.IsOn = settings.ReopenFiles;
         RemoteImagesSwitch.IsOn = settings.LoadRemoteImages;
     }
 
@@ -42,6 +43,7 @@ public sealed partial class SettingsDialog : ContentDialog
         settings.UseSpacesForTabs = SpacesSwitch.IsOn;
         settings.HighlightCurrentLine = HighlightLineSwitch.IsOn;
         settings.AutoSave = AutoSaveSwitch.IsOn;
+        settings.ReopenFiles = ReopenFilesSwitch.IsOn;
         settings.LoadRemoteImages = RemoteImagesSwitch.IsOn;
     }
 }

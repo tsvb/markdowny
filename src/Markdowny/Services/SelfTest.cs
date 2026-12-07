@@ -911,6 +911,31 @@ public static class SelfTest
             declined && Find(droppedPath) is null && Find(keptPath) is not null && store.ReadCopy(droppedEntry) is null,
             $"declined={declined} tab={Find(droppedPath) is not null} copy={store.ReadCopy(droppedEntry) is not null}");
         await CloseAllAsync();
+
+        // Turned off in Settings: nothing reopens, and closing deletes the last session and its copies.
+        await window.OpenFileAsync(keptPath);
+        await window.SaveSessionAsync();
+        var keptEntry = store.Load().Files.First(f => string.Equals(f.Path, keptPath, StringComparison.OrdinalIgnoreCase));
+        await CloseAllAsync();
+        var settingsDialog = new SettingsDialog(App.Settings);
+        var reopenSwitch = (ToggleSwitch)settingsDialog.FindName("ReopenFilesSwitch");
+        var shownOn = reopenSwitch.IsOn;
+        reopenSwitch.IsOn = false;
+        settingsDialog.ApplyTo(App.Settings);
+        try
+        {
+            await window.RestoreSessionAsync();
+            var reopened = Find(keptPath) is not null;
+            await window.SaveSessionAsync();
+            check("with reopening files turned off in Settings, nothing reopens and closing deletes the copies",
+                shownOn && !App.Settings.ReopenFiles && !reopened && store.Load().Files.Count == 0 && store.ReadCopy(keptEntry) is null,
+                $"shownOn={shownOn} reopened={reopened} files={store.Load().Files.Count} copy={store.ReadCopy(keptEntry) is not null}");
+        }
+        finally
+        {
+            App.Settings.ReopenFiles = true;
+        }
+        await CloseAllAsync();
     }
 
     /// <summary>A dialog's text, whether its content is a string or a text block (scrolled or not).</summary>
