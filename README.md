@@ -95,8 +95,11 @@ and renders the preview, then exits with 0 when every check passes:
 .\Markdowny.exe --self-test "$env:TEMP\markdowny-self-test.log"
 ```
 
-Add `--screenshots <folder>` to also save pictures of the open-file prompt and the settings
-dialog, which need a person to look at them. The self-test uses its own temporary settings.
+Add `--screenshots <folder>` to also save pictures of the open-file prompt, the settings
+dialog, and the message a failing preview shows, which need a person to look at them. The
+self-test uses its own temporary settings and error log, and its own WebView2 profile
+(`%LOCALAPPDATA%\markdowny\WebView2-selftest`): it ends preview processes on purpose, and must
+not end those of a markdowny you have open.
 
 ## Project layout
 

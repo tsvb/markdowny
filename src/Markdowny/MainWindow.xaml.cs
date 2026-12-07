@@ -3,6 +3,7 @@ using Markdowny.Core.Documents;
 using Markdowny.Core.Editing;
 using Markdowny.Core.Markdown;
 using Markdowny.Core.Settings;
+using Markdowny.Services;
 using Markdowny.Views;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -41,6 +42,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new SizeInt32(Math.Max(480, settings.WindowWidth), Math.Max(360, settings.WindowHeight)));
         AppWindow.Closing += AppWindow_Closing;
         Activated += MainWindow_Activated;
+        SafeAsync.Failed += OnHandlerFailed;
 
         SyncViewToggles();
         ApplyTheme();
@@ -50,6 +52,9 @@ public sealed partial class MainWindow : Window
     public IEnumerable<DocumentView> Documents => Tabs.TabItems.OfType<TabViewItem>().Select(t => (DocumentView)t.Content);
 
     public DocumentView? ActiveDocument => (Tabs.SelectedItem as TabViewItem)?.Content as DocumentView;
+
+    /// <summary>A message about a failed handler is open (see <see cref="OnHandlerFailed"/>).</summary>
+    private bool _failureShown;
 
     /// <summary>Set by the self-test so no dialog ever waits for input.</summary>
     public bool SuppressDialogs { get; set; }
@@ -69,11 +74,11 @@ public sealed partial class MainWindow : Window
         {
             if (view == ActiveDocument) UpdateStatus();
         };
-        view.AutoSaveRequested += async (_, _) => await AutoSaveAsync(view);
-        view.LocalLinkClicked += async (_, path) => await OpenLocalLinkAsync(path);
-        view.BlockedLinkClicked += async (_, path) => await ShowMessageAsync("Link not opened",
+        view.AutoSaveRequested += (_, _) => SafeAsync.Run(() => AutoSaveAsync(view));
+        view.LocalLinkClicked += (_, path) => SafeAsync.Run(() => OpenLocalLinkAsync(path));
+        view.BlockedLinkClicked += (_, path) => SafeAsync.Run(() => ShowMessageAsync("Link not opened",
             "markdowny only follows links to files on this computer or on the same network share as the document. " +
-            $"This link points somewhere else:\n\n{path}\n\nIf you trust it, open it from File Explorer.");
+            $"This link points somewhere else:\n\n{path}\n\nIf you trust it, open it from File Explorer."));
         view.ApplyTheme(Root.RequestedTheme);
 
         Tabs.TabItems.Add(tab);
@@ -460,16 +465,16 @@ public sealed partial class MainWindow : Window
 
     private void Tabs_AddTabButtonClick(TabView sender, object args) => NewDocument();
 
-    private async void Tabs_TabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args) =>
-        await CloseTabAsync(args.Tab);
+    private void Tabs_TabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args) =>
+        SafeAsync.Run(() => CloseTabAsync(args.Tab));
 
     // ---------- Window ----------
 
-    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    private void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_closeConfirmed) return;
         args.Cancel = true;
-        await CloseWindowAsync();
+        SafeAsync.Run(CloseWindowAsync);
     }
 
     /// <summary>
@@ -504,9 +509,14 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    private async void MainWindow_Activated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
+    private void MainWindow_Activated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
     {
         if (args.WindowActivationState != WindowActivationState.Deactivated || !_settings.AutoSave) return;
+        SafeAsync.Run(AutoSaveAllAsync);
+    }
+
+    private async Task AutoSaveAllAsync()
+    {
         foreach (var view in Documents.ToList())
         {
             await AutoSaveAsync(view);
@@ -518,10 +528,15 @@ public sealed partial class MainWindow : Window
         if (e.DataView.Contains(StandardDataFormats.StorageItems)) e.AcceptedOperation = DataPackageOperation.Copy;
     }
 
-    private async void Root_Drop(object sender, DragEventArgs e)
+    private void Root_Drop(object sender, DragEventArgs e)
     {
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
-        foreach (var item in await e.DataView.GetStorageItemsAsync())
+        SafeAsync.Run(() => OpenDroppedAsync(e.DataView));
+    }
+
+    private async Task OpenDroppedAsync(DataPackageView data)
+    {
+        foreach (var item in await data.GetStorageItemsAsync())
         {
             if (item is IStorageFile file) await OpenFileAsync(file.Path);
         }
@@ -608,7 +623,7 @@ public sealed partial class MainWindow : Window
 
     private void New_Click(object sender, RoutedEventArgs e) => NewDocument();
 
-    private async void Open_Click(object sender, RoutedEventArgs e) => await OpenWithPickerAsync();
+    private void Open_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(OpenWithPickerAsync);
 
     private async Task OpenWithPickerAsync()
     {
@@ -620,16 +635,18 @@ public sealed partial class MainWindow : Window
         foreach (var file in files) await OpenFileAsync(file.Path);
     }
 
-    private async void Save_Click(object sender, RoutedEventArgs e) => await SaveCurrentAsync(saveAs: false);
+    private void Save_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(() => SaveCurrentAsync(saveAs: false));
 
-    private async void SaveAs_Click(object sender, RoutedEventArgs e) => await SaveCurrentAsync(saveAs: true);
+    private void SaveAs_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(() => SaveCurrentAsync(saveAs: true));
 
     private async Task SaveCurrentAsync(bool saveAs)
     {
         if (ActiveDocument is { } view) await SaveAsync(view, saveAs);
     }
 
-    private async void SaveAll_Click(object sender, RoutedEventArgs e)
+    private void SaveAll_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(SaveAllAsync);
+
+    private async Task SaveAllAsync()
     {
         foreach (var view in Documents.Where(d => d.IsDirty).ToList())
         {
@@ -637,7 +654,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void ExportHtml_Click(object sender, RoutedEventArgs e)
+    private void ExportHtml_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(ExportHtmlAsync);
+
+    private async Task ExportHtmlAsync()
     {
         if (ActiveDocument is not { } view) return;
         var picker = new FileSavePicker(AppWindow.Id)
@@ -658,12 +677,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void CloseTab_Click(object sender, RoutedEventArgs e)
+    private void CloseTab_Click(object sender, RoutedEventArgs e)
     {
-        if (Tabs.SelectedItem is TabViewItem tab) await CloseTabAsync(tab);
+        if (Tabs.SelectedItem is TabViewItem tab) SafeAsync.Run(() => CloseTabAsync(tab));
     }
 
-    private async void Exit_Click(object sender, RoutedEventArgs e) => await CloseWindowAsync();
+    private void Exit_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(CloseWindowAsync);
 
     private void RebuildRecentMenu()
     {
@@ -671,7 +690,7 @@ public sealed partial class MainWindow : Window
         foreach (var path in _settings.RecentFiles)
         {
             var item = new MenuFlyoutItem { Text = path };
-            item.Click += async (_, _) => await OpenFileAsync(path);
+            item.Click += (_, _) => SafeAsync.Run(() => OpenFileAsync(path));
             RecentMenu.Items.Add(item);
         }
 
@@ -714,7 +733,9 @@ public sealed partial class MainWindow : Window
 
     private void FindPrevious_Click(object sender, RoutedEventArgs e) => ActiveDocument?.FindNext(backwards: true);
 
-    private async void GoToLine_Click(object sender, RoutedEventArgs e)
+    private void GoToLine_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(GoToLineAsync);
+
+    private async Task GoToLineAsync()
     {
         if (ActiveDocument is not { } view) return;
         var box = new NumberBox
@@ -837,7 +858,9 @@ public sealed partial class MainWindow : Window
 
     private void ZoomReset_Click(object sender, RoutedEventArgs e) => Zoom(0);
 
-    private async void Settings_Click(object sender, RoutedEventArgs e)
+    private void Settings_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(EditSettingsAsync);
+
+    private async Task EditSettingsAsync()
     {
         var dialog = new SettingsDialog(_settings);
         if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
@@ -859,11 +882,33 @@ public sealed partial class MainWindow : Window
     private void MarkdownGuide_Click(object sender, RoutedEventArgs e) =>
         _ = Launcher.LaunchUriAsync(new Uri("https://commonmark.org/help/"));
 
-    private async void About_Click(object sender, RoutedEventArgs e)
+    private void About_Click(object sender, RoutedEventArgs e)
     {
         var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
-        await ShowMessageAsync("About markdowny",
-            $"markdowny {version}\n\nA fast, editor-first Markdown app for Windows, inspired by MarkEdit.\nOpen source under the MIT License.");
+        SafeAsync.Run(() => ShowMessageAsync("About markdowny",
+            $"markdowny {version}\n\nA fast, editor-first Markdown app for Windows, inspired by MarkEdit.\nOpen source under the MIT License."));
+    }
+
+    /// <summary>
+    /// Something the user did, or a timer, failed unexpectedly: it is logged, and the app keeps
+    /// running. One message at a time, so a failure that repeats doesn't stack up dialogs.
+    /// </summary>
+    private void OnHandlerFailed(object? sender, Exception exception)
+    {
+        if (SuppressDialogs || _closeConfirmed || _failureShown) return;
+        _failureShown = true;
+        SafeAsync.Run(async () =>
+        {
+            try
+            {
+                await ShowMessageAsync("Something went wrong",
+                    $"{exception.Message}\n\nmarkdowny is still running, and your documents are still open. The details were saved to {ErrorLog.FilePath}.");
+            }
+            finally
+            {
+                _failureShown = false;
+            }
+        }, logOnly: true);
     }
 
     internal async Task ShowMessageAsync(string title, string message)
