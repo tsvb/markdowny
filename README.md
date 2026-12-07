@@ -1,4 +1,7 @@
-# markdowny
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/banner-dark.png">
+  <img alt="markdowny: a fast, lightweight, editor-first Markdown app for Windows" src="docs/brand/banner-light.png">
+</picture>
 
 A fast, lightweight, editor-first Markdown app for Windows, inspired by
 [MarkEdit](https://github.com/MarkEdit-app/MarkEdit) for macOS. Open source under the MIT License.
@@ -110,6 +113,7 @@ not end those of a markdowny you have open.
 | `src/Markdowny` | The WinUI 3 app: window, tabs, menus, editor host ([TextControlBox](https://github.com/FrozenAssassine/TextControlBox-WinUI)), preview (WebView2), self-test. |
 | `tests/Markdowny.Core.Tests` | xUnit tests for the core library. |
 | `samples/` | Documents for trying features. |
+| `tools/brand` | The icon and graphics, drawn in code (see [CONTRIBUTING.md](CONTRIBUTING.md)); its output is in `docs/brand`. |
 
 Settings, the WebView2 profile, and crash logs are stored in `%LOCALAPPDATA%\markdowny`.
 
