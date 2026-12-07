@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Markdowny.Core.Documents;
 using Markdowny.Core.Editing;
 using Markdowny.Core.Markdown;
@@ -28,6 +29,8 @@ public sealed partial class DocumentView : UserControl
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _diskCheckTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly PreviewHost _preview;
+    /// <summary>The changed-on-disk bar's message from the XAML, shown again after a reload that failed replaced it.</summary>
+    private readonly string _changedOnDiskMessage;
     private AppSettings _settings;
     private string _savedText = string.Empty;
     private byte[]? _savedHash;
@@ -55,6 +58,7 @@ public sealed partial class DocumentView : UserControl
         UntitledName = untitledName;
         InitializeComponent();
         _preview = new PreviewHost(PreviewView);
+        _changedOnDiskMessage = ChangedOnDiskBar.Message;
 
         // A language of our own per editor: the highlight rule reads this editor's lines.
         Editor.SyntaxHighlighting = new SyntaxHighlightLanguage
@@ -235,6 +239,18 @@ public sealed partial class DocumentView : UserControl
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Saves from now on as UTF-8 without a byte order mark, for text the file's own encoding can't
+    /// store (see <see cref="UnencodableTextException"/>). The line endings stay as they are.
+    /// </summary>
+    public void ConvertToUtf8()
+    {
+        Format = Format with { Encoding = new UTF8Encoding(false), HasBom = false };
+        _isDirty = true;
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     public void SetLineEnding(LineEndingKind ending)
     {
         if (LineEnding == ending) return;
@@ -326,7 +342,7 @@ public sealed partial class DocumentView : UserControl
             return false; // Being written by someone else; try at the next pause.
         }
         if (onDisk is null || onDisk.AsSpan().SequenceEqual(expected)) return true;
-        ChangedOnDiskBar.IsOpen = true;
+        ShowChangedOnDisk();
         return false;
     }
 
@@ -392,31 +408,67 @@ public sealed partial class DocumentView : UserControl
         if (_savedHash is not null && hash.AsSpan().SequenceEqual(_savedHash)) return;
         if (_pendingHash is not null && hash.AsSpan().SequenceEqual(_pendingHash)) return;
 
-        if (!IsDirty)
+        if (IsDirty)
         {
-            await ReloadKeepingPositionAsync();
+            ShowChangedOnDisk();
         }
-        else
+        else if (await ReloadKeepingPositionAsync() is IOException and not (FileNotFoundException or DirectoryNotFoundException))
         {
-            ChangedOnDiskBar.IsOpen = true;
+            // Another program has the file open (still writing it, for example): try again shortly.
+            // A file that is gone or can't be read leaves the editor as it is.
+            _diskCheckTimer.Start();
         }
     }
 
-    private async Task ReloadKeepingPositionAsync()
+    /// <summary>
+    /// Opens the changed-on-disk bar with its usual message, or with <paramref name="problem"/> when
+    /// a reload failed (the editor then still has the user's version).
+    /// </summary>
+    private void ShowChangedOnDisk(string? problem = null)
     {
-        if (FilePath is null) return;
+        ChangedOnDiskBar.Message = problem ?? _changedOnDiskMessage;
+        ChangedOnDiskBar.IsOpen = true;
+    }
+
+    /// <summary>
+    /// Loads the file again and keeps the caret's line. Returns the error if the file couldn't be read
+    /// (deleted, moved, or locked by another program since it changed); the editor is then unchanged.
+    /// </summary>
+    private async Task<Exception?> ReloadKeepingPositionAsync()
+    {
+        if (FilePath is null) return null;
         var line = Caret.Line;
-        await LoadAsync(FilePath);
+        try
+        {
+            await LoadAsync(FilePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex;
+        }
         var target = Math.Min(line, Editor.NumberOfLines - 1);
         Editor.SetCursorPosition(target, 0);
         Editor.ScrollLineIntoView(target);
+        return null;
     }
 
-    private async void ReloadFromDisk_Click(object sender, RoutedEventArgs e)
+    private async void ReloadFromDisk_Click(object sender, RoutedEventArgs e) => await ReloadFromDiskAsync();
+
+    /// <summary>
+    /// The changed-on-disk bar's Reload button. If the file can't be read now, the bar opens again
+    /// and says why; the editor keeps the user's version.
+    /// </summary>
+    internal async Task ReloadFromDiskAsync()
     {
         ChangedOnDiskBar.IsOpen = false;
-        await ReloadKeepingPositionAsync();
+        if (await ReloadKeepingPositionAsync() is { } error && !_closed)
+        {
+            ShowChangedOnDisk($"Couldn't reload the file, so your version is still here. {error.Message}");
+        }
     }
+
+    /// <summary>What the changed-on-disk bar says (used by the self-test).</summary>
+    internal string ChangedOnDiskMessage => ChangedOnDiskBar.Message;
 
     // ---------- Settings ----------
 

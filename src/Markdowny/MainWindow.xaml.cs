@@ -1,6 +1,7 @@
 using System.Text;
 using Markdowny.Core.Documents;
 using Markdowny.Core.Editing;
+using Markdowny.Core.Markdown;
 using Markdowny.Core.Settings;
 using Markdowny.Views;
 using Microsoft.UI.Input;
@@ -23,6 +24,9 @@ public sealed partial class MainWindow : Window
     private readonly AppSettings _settings;
     private bool _closeConfirmed;
     private bool _closePending;
+    /// <summary>WinUI shows one ContentDialog at a time; dialogs asked for meanwhile wait their turn (see <see cref="ShowDialogAsync"/>).</summary>
+    private readonly SemaphoreSlim _dialogTurn = new(1, 1);
+    private ContentDialog? _openDialog;
 
     public MainWindow(AppSettings settings)
     {
@@ -176,7 +180,22 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            await view.SaveAsync(path);
+            try
+            {
+                await view.SaveAsync(path);
+            }
+            catch (UnencodableTextException ex) when (!quiet)
+            {
+                if (!await ConfirmConvertToUtf8Async(view, ex)) return false;
+                view.ConvertToUtf8();
+                await view.SaveAsync(path);
+            }
+        }
+        catch (UnencodableTextException)
+        {
+            // Auto-save never changes a file's encoding on its own: the tab stays unsaved, and the
+            // next save the user starts (or closing the tab) asks.
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -261,10 +280,28 @@ public sealed partial class MainWindow : Window
             PrimaryButtonText = "Open",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
-            XamlRoot = Root.XamlRoot,
-            RequestedTheme = Root.RequestedTheme,
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
+    }
+
+    /// <summary>
+    /// Asks whether to save a document as UTF-8 because its encoding can't store some of the text.
+    /// Returns false if the user cancels (and when dialogs are suppressed): nothing is saved then.
+    /// </summary>
+    private async Task<bool> ConfirmConvertToUtf8Async(DocumentView view, UnencodableTextException problem)
+    {
+        if (SuppressDialogs) return false;
+        var dialog = new ContentDialog
+        {
+            Title = "Save as UTF-8?",
+            Content = $"{view.DisplayName} uses the {problem.EncodingName} encoding, which can't store \"{problem.Character}\" " +
+                "and possibly other characters you added. Saving it as is would turn them into question marks.\n\n" +
+                "Save it as UTF-8 instead? A few older programs may show its accented letters differently.",
+            PrimaryButtonText = "Save as UTF-8",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
     }
 
     /// <summary>Asks whether to save unsaved changes. Returns false if the user cancels.</summary>
@@ -280,10 +317,8 @@ public sealed partial class MainWindow : Window
             SecondaryButtonText = "Don't save",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Root.XamlRoot,
-            RequestedTheme = Root.RequestedTheme,
         };
-        return await dialog.ShowAsync() switch
+        return await ShowDialogAsync(dialog) switch
         {
             ContentDialogResult.Primary => await SaveAsync(view),
             ContentDialogResult.Secondary => true,
@@ -348,14 +383,16 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// Closes the window after asking about unsaved changes. The title bar, Alt+F4, and File > Exit
-    /// all come here; a request made while a save prompt is already open is ignored.
+    /// all come here; a request made while a save prompt is already open is ignored. Any other open
+    /// dialog (settings, go to line, a tab's save prompt) is dismissed first, as if canceled.
     /// </summary>
-    private async Task CloseWindowAsync()
+    internal async Task CloseWindowAsync()
     {
         if (_closeConfirmed || _closePending) return;
         _closePending = true;
         try
         {
+            _openDialog?.Hide();
             foreach (var view in Documents.Where(d => d.IsDirty).ToList())
             {
                 if (!await ConfirmSaveAsync(view)) return;
@@ -524,7 +561,7 @@ public sealed partial class MainWindow : Window
         {
             await File.WriteAllTextAsync(result.Path, await view.BuildExportHtmlAsync(), new UTF8Encoding(false));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or MarkdownTooDeepException)
         {
             await ShowMessageAsync("Couldn't export", ex.Message);
         }
@@ -604,10 +641,8 @@ public sealed partial class MainWindow : Window
             PrimaryButtonText = "Go",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Root.XamlRoot,
-            RequestedTheme = Root.RequestedTheme,
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !double.IsNaN(box.Value))
+        if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary && !double.IsNaN(box.Value))
         {
             view.GoToLine((int)box.Value - 1);
         }
@@ -713,8 +748,8 @@ public sealed partial class MainWindow : Window
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new SettingsDialog(_settings) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        var dialog = new SettingsDialog(_settings);
+        if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
             dialog.ApplyTo(_settings);
             ApplySettingsToAll();
@@ -740,17 +775,52 @@ public sealed partial class MainWindow : Window
             $"markdowny {version}\n\nA fast, editor-first Markdown app for Windows, inspired by MarkEdit.\nOpen source under the MIT License.");
     }
 
-    private async Task ShowMessageAsync(string title, string message)
+    internal async Task ShowMessageAsync(string title, string message)
     {
         if (SuppressDialogs) return;
-        var dialog = new ContentDialog
+        await ShowDialogAsync(new ContentDialog
         {
             Title = title,
             Content = message,
             CloseButtonText = "OK",
-            XamlRoot = Root.XamlRoot,
-            RequestedTheme = Root.RequestedTheme,
-        };
-        await dialog.ShowAsync();
+        });
+    }
+
+    // ---------- Dialogs ----------
+
+    /// <summary>
+    /// Shows a dialog over the window once the window has loaded and no other dialog is open.
+    /// Showing a second ContentDialog, or one before the window has a XamlRoot, throws.
+    /// </summary>
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    {
+        await WhenLoadedAsync();
+        await _dialogTurn.WaitAsync();
+        try
+        {
+            dialog.XamlRoot = Root.XamlRoot;
+            dialog.RequestedTheme = Root.RequestedTheme;
+            _openDialog = dialog;
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            _openDialog = null;
+            _dialogTurn.Release();
+        }
+    }
+
+    /// <summary>Completes when the window's content is loaded (at once if it already is).</summary>
+    private Task WhenLoadedAsync()
+    {
+        if (Root.IsLoaded && Root.XamlRoot is not null) return Task.CompletedTask;
+        var loaded = new TaskCompletionSource();
+        void OnLoaded(object sender, RoutedEventArgs e)
+        {
+            Root.Loaded -= OnLoaded;
+            loaded.TrySetResult();
+        }
+        Root.Loaded += OnLoaded;
+        return loaded.Task;
     }
 }

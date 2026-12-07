@@ -18,7 +18,17 @@ public sealed record RenderedMarkdown(RenderedHtml Html, IReadOnlyList<OutlineIt
     /// <summary>How long parsing and rendering took (for the self-test's timings).</summary>
     public TimeSpan ParseTime { get; init; }
     public TimeSpan RenderTime { get; init; }
+
+    /// <summary>The document is nested too deeply to render: <see cref="Html"/> is a notice saying so, and the outline is empty.</summary>
+    public bool IsTooDeeplyNested { get; init; }
 }
+
+/// <summary>
+/// Markdig refuses Markdown nested more deeply than it can parse safely (128 quote levels or
+/// brackets, for example), and the document can't be rendered.
+/// </summary>
+public sealed class MarkdownTooDeepException(Exception innerException)
+    : Exception("The document has elements nested too deeply to render, such as a long run of \">\" or \"[\" characters.", innerException);
 
 /// <summary>Markdig-based rendering, outline extraction, and HTML page building.</summary>
 public static class MarkdownRenderer
@@ -29,10 +39,42 @@ public static class MarkdownRenderer
         .UseYamlFrontMatter()
         .Build();
 
-    public static string ToHtml(string markdown) => Markdig.Markdown.ToHtml(markdown, Pipeline);
+    /// <summary>
+    /// What the preview shows for a document nested too deeply to render. Markdig rejects such input
+    /// with an <see cref="ArgumentException"/>; every entry point here turns that into this notice,
+    /// an empty outline, or a <see cref="MarkdownTooDeepException"/>.
+    /// </summary>
+    private static readonly RenderedHtml TooDeeplyNestedNotice = CreateNotice(
+        "<p><em>This document has elements nested too deeply to preview, such as a long run of " +
+        "&quot;&gt;&quot; or &quot;[&quot; characters. The preview returns when the nesting is reduced.</em></p>\n");
 
-    public static IReadOnlyList<OutlineItem> BuildOutline(string markdown) =>
-        BuildOutline(Markdig.Markdown.Parse(markdown, Pipeline));
+    private static RenderedHtml CreateNotice(string html) => new(html.ToCharArray(), html.Length, [0]);
+
+    /// <summary>The HTML body of a document. Throws <see cref="MarkdownTooDeepException"/> if it is nested too deeply.</summary>
+    public static string ToHtml(string markdown)
+    {
+        try
+        {
+            return Markdig.Markdown.ToHtml(markdown, Pipeline);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new MarkdownTooDeepException(ex);
+        }
+    }
+
+    /// <summary>The document's headings; empty if it is nested too deeply to parse.</summary>
+    public static IReadOnlyList<OutlineItem> BuildOutline(string markdown)
+    {
+        try
+        {
+            return BuildOutline(Markdig.Markdown.Parse(markdown, Pipeline));
+        }
+        catch (ArgumentException)
+        {
+            return [];
+        }
+    }
 
     /// <summary>
     /// Renders the HTML body and builds the outline from one parse, about half the work of
@@ -41,16 +83,34 @@ public static class MarkdownRenderer
     /// <remarks>
     /// Markdig can't stop partway through a parse, so <paramref name="cancellationToken"/> is checked
     /// before parsing and before rendering: newer text skips the rendering half of the work.
+    /// A document nested too deeply to render gives a notice instead (<see cref="RenderedMarkdown.IsTooDeeplyNested"/>).
     /// </remarks>
     public static RenderedMarkdown Render(string markdown, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var document = Markdig.Markdown.Parse(markdown, Pipeline);
+        MarkdownDocument document;
+        try
+        {
+            document = Markdig.Markdown.Parse(markdown, Pipeline);
+        }
+        catch (ArgumentException)
+        {
+            return TooDeeplyNested([]);
+        }
         var parsed = System.Diagnostics.Stopwatch.GetTimestamp();
         cancellationToken.ThrowIfCancellationRequested();
         var outline = BuildOutline(document);
-        var html = RenderGrouped(document, markdown.Length + (markdown.Length / 2));
+        RenderedHtml html;
+        try
+        {
+            html = RenderGrouped(document, markdown.Length + (markdown.Length / 2));
+        }
+        catch (ArgumentException)
+        {
+            // Some nesting (a long run of "[") only fails while rendering; the headings are still known.
+            return TooDeeplyNested(outline);
+        }
         return new RenderedMarkdown(html, outline)
         {
             ParseTime = System.Diagnostics.Stopwatch.GetElapsedTime(started, parsed),
@@ -99,6 +159,9 @@ public static class MarkdownRenderer
         if (length > groupStart) starts.Add(groupStart);
         return new RenderedHtml(buffer, length, [.. starts]);
     }
+
+    private static RenderedMarkdown TooDeeplyNested(IReadOnlyList<OutlineItem> outline) =>
+        new(TooDeeplyNestedNotice, outline) { IsTooDeeplyNested = true };
 
     private static IReadOnlyList<OutlineItem> BuildOutline(MarkdownDocument document)
     {

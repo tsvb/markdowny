@@ -384,6 +384,9 @@ public static class SelfTest
                 string.Join(" ", burst.Select(b => $"{b.DisplayName}={b.Preview.IsReady}")));
             foreach (var b in burst) await window.CloseDocumentAsync(b);
 
+            // Saving never loses characters, and files, documents, and dialogs that once crashed the app don't.
+            await CheckRecoveryAsync(window, folder, Check);
+
             // The preview replaces only the blocks an edit changed, and ends up the same as a full render.
             await CheckIncrementalPreviewAsync(window, folder, Check);
 
@@ -419,6 +422,123 @@ public static class SelfTest
         File.WriteAllText(logPath, log.ToString());
         return failures == 0 ? 0 : 1;
     }
+
+    /// <summary>
+    /// A file's encoding can't store a typed character; a reload fails; a document is nested too
+    /// deeply to render; two dialogs are asked for at once. Each used to lose data or end the app.
+    /// </summary>
+    private static async Task CheckRecoveryAsync(MainWindow window, string folder, Action<string, bool, string> check)
+    {
+        // Windows-1252 can't store "→": saving refuses (the convert prompt is declined while dialogs
+        // are suppressed) instead of writing "?", and saves every character once converted to UTF-8.
+        var ansiPath = Path.Combine(folder, "ansi.md");
+        byte[] ansiBytes = [(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'\n'];
+        await File.WriteAllBytesAsync(ansiPath, ansiBytes);
+        var ansiDoc = (await window.OpenFileAsync(ansiPath))!;
+        ansiDoc.TextEditor.AddLine(1, "arrow →");
+        await Task.Delay(100);
+        var saved = await window.SaveAsync(ansiDoc);
+        var autoSaved = await window.SaveAsync(ansiDoc, quiet: true);
+        var onDisk = await File.ReadAllBytesAsync(ansiPath);
+        check("a character windows-1252 can't store is never saved as '?'", !saved && !autoSaved && onDisk.SequenceEqual(ansiBytes) && ansiDoc.IsDirty,
+            $"{ansiDoc.Format.EncodingName} saved={saved} auto={autoSaved} {Convert.ToHexString(onDisk)}");
+        ansiDoc.ConvertToUtf8();
+        var converted = await window.SaveAsync(ansiDoc);
+        var utf8Text = new UTF8Encoding(false, true).GetString(await File.ReadAllBytesAsync(ansiPath));
+        check("converted to UTF-8, it saves every character", converted && utf8Text == "café\narrow →\n" && ansiDoc.Format.EncodingName == "UTF-8" && !ansiDoc.IsDirty,
+            $"{Escape(utf8Text)} {ansiDoc.Format.EncodingName}");
+        await window.CloseDocumentAsync(ansiDoc);
+
+        // Reload after the file was deleted keeps the user's version and says why, instead of crashing.
+        var gonePath = Path.Combine(folder, "gone.md");
+        await File.WriteAllTextAsync(gonePath, "# Gone\n");
+        var goneDoc = (await window.OpenFileAsync(gonePath))!;
+        goneDoc.TextEditor.AddLine(0, "mine");
+        await File.WriteAllTextAsync(gonePath, "# Theirs\n");
+        var barShown = await WaitUntil(() => goneDoc.HasDiskConflict, TimeSpan.FromSeconds(5));
+        File.Delete(gonePath);
+        await goneDoc.ReloadFromDiskAsync();
+        check("reloading a deleted file keeps my version and says why",
+            barShown && goneDoc.HasDiskConflict && goneDoc.GetText().StartsWith("mine", StringComparison.Ordinal) && goneDoc.ChangedOnDiskMessage.StartsWith("Couldn't reload", StringComparison.Ordinal),
+            $"bar={barShown}/{goneDoc.HasDiskConflict} {goneDoc.ChangedOnDiskMessage}");
+        await window.CloseDocumentAsync(goneDoc);
+
+        // A document nested too deeply for Markdig: the preview says so, export reports it, and both
+        // recover when the nesting is reduced.
+        var deepDoc = window.NewDocument();
+        await WaitUntil(() => deepDoc.IsLoaded, TimeSpan.FromSeconds(5)); // Edits before the editor loads are lost.
+        // Line edits, as typing makes: they raise the editor's TextChanged, which schedules analysis.
+        deepDoc.TextEditor.SetLineText(0, "# Deep");
+        deepDoc.TextEditor.AddLine(1, string.Empty);
+        deepDoc.TextEditor.AddLine(2, new string('>', 300) + " x");
+        var deepReady = await WaitUntil(() => deepDoc.Preview.IsReady, TimeSpan.FromSeconds(20));
+        var notice = deepReady && await WaitUntilAsync(async () => (await deepDoc.Preview.EvaluateAsync("document.getElementById('content').textContent")).Contains("nested too deeply"), TimeSpan.FromSeconds(5));
+        var stats = await WaitUntil(() => deepDoc.Stats.Words == 4, TimeSpan.FromSeconds(5));
+        check("too deeply nested: the preview shows a notice and statistics still update", notice && stats, $"ready={deepReady} words={deepDoc.Stats.Words}");
+        string? exportError = null;
+        try
+        {
+            await deepDoc.BuildExportHtmlAsync();
+        }
+        catch (Core.Markdown.MarkdownTooDeepException ex)
+        {
+            exportError = ex.Message;
+        }
+        check("too deeply nested: export fails with a message the window shows", exportError is not null, exportError ?? "no exception");
+        deepDoc.TextEditor.SetLineText(2, ">> x");
+        var recovered = await WaitUntilAsync(async () => await deepDoc.Preview.EvaluateAsync("document.querySelectorAll('#content blockquote blockquote').length") == "1", TimeSpan.FromSeconds(5));
+        check("too deeply nested: the preview recovers when the nesting is reduced", recovered,
+            recovered ? "" : $"{Escape(deepDoc.GetText())} :: {await deepDoc.Preview.EvaluateAsync("document.getElementById('content').innerHTML")}");
+        await window.CloseDocumentAsync(deepDoc);
+
+        // Dialogs asked for while another is open wait their turn (a second ContentDialog throws).
+        var root = window.Content.XamlRoot;
+        window.SuppressDialogs = false;
+        try
+        {
+            var first = window.ShowMessageAsync("First", "one");
+            var second = window.ShowMessageAsync("Second", "two");
+            var shownFirst = await WaitUntil(() => OpenDialog(root)?.Title as string == "First", TimeSpan.FromSeconds(5));
+            OpenDialog(root)?.Hide();
+            var shownSecond = await WaitUntil(() => OpenDialog(root)?.Title as string == "Second", TimeSpan.FromSeconds(5));
+            OpenDialog(root)?.Hide();
+            await Task.WhenAll(first, second);
+            check("two dialogs asked for at once are shown one after the other", shownFirst && shownSecond, $"first={shownFirst} second={shownSecond}");
+        }
+        finally
+        {
+            window.SuppressDialogs = true;
+        }
+
+        // Closing the window while a dialog is open dismisses that dialog and asks about unsaved
+        // changes; canceling the question keeps the window open.
+        var unsaved = window.NewDocument();
+        await WaitUntil(() => unsaved.IsLoaded, TimeSpan.FromSeconds(5));
+        unsaved.TextEditor.SetLineText(0, "unsaved");
+        var isDirty = await WaitUntil(() => unsaved.IsDirty, TimeSpan.FromSeconds(5));
+        window.SuppressDialogs = false;
+        try
+        {
+            var open = window.ShowMessageAsync("Already open", "A dialog that is open when the window is closed.");
+            var openShown = await WaitUntil(() => OpenDialog(root)?.Title as string == "Already open", TimeSpan.FromSeconds(5));
+            var closing = window.CloseWindowAsync();
+            // The save prompt's title is the app's name.
+            var asked = await WaitUntil(() => OpenDialog(root)?.Title as string == "markdowny", TimeSpan.FromSeconds(5));
+            OpenDialog(root)?.Hide(); // Cancel.
+            await Task.WhenAll(open, closing);
+            var stillOpen = window.Documents.Contains(unsaved) && !unsaved.IsClosed;
+            check("closing with a dialog open dismisses it and asks about unsaved changes", isDirty && openShown && asked && stillOpen,
+                $"dirty={isDirty} open={openShown} asked={asked} stillOpen={stillOpen}");
+        }
+        finally
+        {
+            window.SuppressDialogs = true;
+        }
+        await window.CloseDocumentAsync(unsaved);
+    }
+
+    private static ContentDialog? OpenDialog(XamlRoot root) => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
+        .Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
 
     private static async Task CheckIncrementalPreviewAsync(MainWindow window, string folder, Action<string, bool, string> check)
     {
