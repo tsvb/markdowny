@@ -115,7 +115,12 @@ public sealed partial class MainWindow : Window
         return $"Untitled {n}";
     }
 
-    public async Task<DocumentView?> OpenFileAsync(string path)
+    /// <summary>
+    /// Opens a file in a tab, or selects the tab that has it open. <paramref name="restoring"/>: a file
+    /// from the last session, already opened once, opens without the large or binary file question and
+    /// leaves the recent files as they are.
+    /// </summary>
+    public async Task<DocumentView?> OpenFileAsync(string path, bool restoring = false)
     {
         string fullPath;
         try
@@ -132,7 +137,7 @@ public sealed partial class MainWindow : Window
         // Already being opened (the same file dropped twice, or a recent file clicked twice in a
         // row): its tab has no file path until the file is read, so wait for that open instead.
         if (_opening.TryGetValue(fullPath, out var pending)) return await pending;
-        var opening = OpenInTabAsync(fullPath);
+        var opening = OpenInTabAsync(fullPath, restoring);
         _opening[fullPath] = opening;
         try
         {
@@ -145,9 +150,9 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Asks first if the file looks large or binary, then opens it in a new tab (or the pristine one).</summary>
-    private async Task<DocumentView?> OpenInTabAsync(string fullPath)
+    private async Task<DocumentView?> OpenInTabAsync(string fullPath, bool restoring)
     {
-        if (!await ConfirmOpenAsync(fullPath)) return null;
+        if (!restoring && !await ConfirmOpenAsync(fullPath)) return null;
 
         var reused = ActiveDocument is { IsPristine: true } ? ActiveDocument : null;
         var view = reused ?? NewDocument();
@@ -164,9 +169,118 @@ public sealed partial class MainWindow : Window
             return null;
         }
 
-        RecordRecentFile(fullPath);
+        if (!restoring) RecordRecentFile(fullPath);
         UpdateStatus();
         return view;
+    }
+
+    // ---------- Session ----------
+
+    /// <summary>
+    /// Opens the files that were open when markdowny last closed, in their order, and selects the one
+    /// that was selected. For a file that can't be found now, asks whether to keep the copy saved at
+    /// closing (in a tab that saves to the file's old path) or let it go.
+    /// </summary>
+    public async Task RestoreSessionAsync()
+    {
+        if (App.Session is not { } store) return;
+        var session = await Task.Run(store.Load);
+        if (session.Files.Count == 0) return;
+
+        // Looked for all at once, off the UI thread: a file on a drive that is gone can take seconds.
+        var found = await Task.WhenAll(session.Files.Select(f => Task.Run(() => File.Exists(f.Path))));
+        var copies = await Task.WhenAll(session.Files.Select((f, i) => found[i] ? Task.FromResult<byte[]?>(null) : Task.Run(() => store.ReadCopy(f))));
+        var missing = session.Files.Where((_, i) => !found[i]).ToList();
+        var keep = missing.Count == 0 || await ConfirmKeepCopiesAsync(missing, copies.Where((_, i) => !found[i]).ToList());
+
+        DocumentView? selected = null;
+        for (var i = 0; i < session.Files.Count; i++)
+        {
+            var file = session.Files[i];
+            // Already open (sent by another markdowny meanwhile): left as it is, not selected in passing.
+            var view = Documents.FirstOrDefault(d => string.Equals(d.FilePath, Path.GetFullPath(file.Path), StringComparison.OrdinalIgnoreCase));
+            if (view is not null)
+            {
+                if (!found[i]) store.DeleteCopy(file);
+            }
+            else if (found[i])
+            {
+                view = await OpenFileAsync(file.Path, restoring: true);
+            }
+            else if (keep && copies[i] is { } copy)
+            {
+                view = ActiveDocument is { IsPristine: true } pristine ? pristine : NewDocument();
+                view.LoadCopy(copy, file.Path);
+            }
+            else
+            {
+                store.DeleteCopy(file);
+            }
+            if (i == session.Selected) selected = view;
+        }
+        if (selected is not null && !selected.IsClosed) SelectOpenTab(selected.FilePath!);
+        UpdateStatus();
+    }
+
+    /// <summary>
+    /// Says which files from the last session can't be found, and asks whether to keep the copies
+    /// saved at closing. Keeping is the default (also when dialogs are suppressed): nothing is lost
+    /// unless the user says so.
+    /// </summary>
+    private async Task<bool> ConfirmKeepCopiesAsync(IReadOnlyList<SessionFile> missing, IReadOnlyList<byte[]?> copies)
+    {
+        var withCopy = missing.Where((_, i) => copies[i] is not null).Select(f => f.Path).ToList();
+        var lost = missing.Where((_, i) => copies[i] is null).Select(f => f.Path).ToList();
+        if (SuppressDialogs) return true;
+
+        static string List(IEnumerable<string> paths) => string.Join("\n", paths.Select(p => $"• {p}"));
+        var notFound = missing.Count == 1
+            ? $"{Path.GetFileName(missing[0].Path)} was open when markdowny last closed, but it can't be found now. It may have been deleted or moved, or be on a drive that isn't connected.\n\n{missing[0].Path}"
+            : $"These files were open when markdowny last closed, but they can't be found now. They may have been deleted or moved, or be on a drive that isn't connected.\n\n{List(missing.Select(f => f.Path))}";
+        if (withCopy.Count == 0)
+        {
+            await ShowMessageAsync(missing.Count == 1 ? "File not found" : "Files not found", notFound);
+            return false;
+        }
+
+        var question = withCopy.Count == missing.Count
+            ? (withCopy.Count == 1 ? "Keep the copy markdowny saved when it closed? You can then save it again." : "Keep the copies markdowny saved when it closed? You can then save them again.")
+            : $"markdowny kept copies of these, saved when it closed:\n\n{List(withCopy)}\n\nKeep them? You can then save them again. There is no copy of the others.";
+        var dialog = new ContentDialog
+        {
+            Title = missing.Count == 1 ? "File not found" : "Files not found",
+            Content = new ScrollViewer
+            {
+                MaxHeight = 360,
+                Content = new TextBlock { Text = $"{notFound}\n\n{question}", TextWrapping = TextWrapping.Wrap },
+            },
+            PrimaryButtonText = withCopy.Count == 1 ? "Keep copy" : "Keep copies",
+            SecondaryButtonText = "Don't keep",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        // Only "Don't keep" lets the copies go; Escape keeps them.
+        return await ShowDialogAsync(dialog) != ContentDialogResult.Secondary;
+    }
+
+    /// <summary>
+    /// Remembers the files open now, with a copy of each one's saved text, so the next start opens them
+    /// again. A file that can't be found now isn't remembered: closing asked about it already, and the
+    /// user chose not to save it. Called once every close question has been answered.
+    /// </summary>
+    internal async Task SaveSessionAsync()
+    {
+        if (App.Session is not { } store) return;
+        var views = Documents.Where(d => d.FilePath is not null).ToList();
+        var found = await Task.WhenAll(views.Select(v => Task.Run(() => File.Exists(v.FilePath!))));
+        var files = new List<(string Path, byte[]? Copy)>();
+        var selected = -1;
+        for (var i = 0; i < views.Count; i++)
+        {
+            if (!found[i]) continue;
+            if (views[i] == ActiveDocument) selected = files.Count;
+            files.Add((views[i].FilePath!, views[i].GetSavedCopy()));
+        }
+        await Task.Run(() => store.Save(files, selected));
     }
 
     /// <summary>Selects the tab that has this file open, if any, and returns its document.</summary>
@@ -519,6 +633,8 @@ public sealed partial class MainWindow : Window
                 if (view.IsClosed || !(view.IsDirty || fileMissing)) continue;
                 if (!await ConfirmSaveAsync(view, fileMissing)) return;
             }
+            // While closing is still pending, so no file from another markdowny opens meanwhile.
+            await SaveSessionAsync();
         }
         finally
         {

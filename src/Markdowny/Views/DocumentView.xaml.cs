@@ -167,36 +167,66 @@ public sealed partial class DocumentView : UserControl
         _loading = true;
         try
         {
-            var bytes = await File.ReadAllBytesAsync(path);
-            // Decoding and hashing stay on the UI thread: at 2 MB they are a small part of LoadText's
-            // time, and a worker thread made opening slower overall (self-test timings).
-            var uiStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            var (text, format) = TextFileCodec.Decode(bytes);
-            Editor.LoadText(text, autodetectTabsSpaces: true);
-            _textVersion++;
-            _analysis?.Cancel();
-            Editor.LineEnding = EditorAdapter.FromKind(format.LineEnding);
-            Editor.SetCursorPosition(0, 0);
-            FilePath = Path.GetFullPath(path);
-            Format = format;
-            // The editor keeps one line ending, so only a file with mixed endings reads back differently.
-            _savedText = format.HadMixedLineEndings ? Editor.GetText() : text;
-            _savedHash = SHA256.HashData(bytes);
-            _isDirty = false;
-            ChangedOnDiskBar.IsOpen = false;
-            _preview.SetDocumentPath(FilePath);
-            StartWatching();
-            // After the usual pause, so a tab that several files opened in a row pass through quickly
-            // never renders a preview.
-            _analysisTimer.Stop();
-            _analysisTimer.Start();
-            StateChanged?.Invoke(this, EventArgs.Empty);
-            LastLoadUiTime = System.Diagnostics.Stopwatch.GetElapsedTime(uiStarted);
+            Load(await File.ReadAllBytesAsync(path), path);
         }
         finally
         {
             _loading = false;
         }
+    }
+
+    /// <summary>
+    /// Loads the copy of a file's text kept when markdowny last closed, for a file that can't be found
+    /// now. The tab keeps the file's path and says it can't be found: saving creates it again.
+    /// </summary>
+    public void LoadCopy(byte[] copy, string path)
+    {
+        Load(copy, path);
+        ShowDeletedOnDisk(fromLastSession: true);
+    }
+
+    /// <summary>
+    /// The text as last loaded or saved, in the file's encoding, kept when markdowny closes so it can
+    /// be offered if the file is gone at the next start. Null if it can't be encoded.
+    /// </summary>
+    public byte[]? GetSavedCopy()
+    {
+        try
+        {
+            return TextFileCodec.Encode(_savedText, Format);
+        }
+        catch (UnencodableTextException)
+        {
+            return null;
+        }
+    }
+
+    private void Load(byte[] bytes, string path)
+    {
+        // Decoding and hashing stay on the UI thread: at 2 MB they are a small part of LoadText's
+        // time, and a worker thread made opening slower overall (self-test timings).
+        var uiStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        var (text, format) = TextFileCodec.Decode(bytes);
+        Editor.LoadText(text, autodetectTabsSpaces: true);
+        _textVersion++;
+        _analysis?.Cancel();
+        Editor.LineEnding = EditorAdapter.FromKind(format.LineEnding);
+        Editor.SetCursorPosition(0, 0);
+        FilePath = Path.GetFullPath(path);
+        Format = format;
+        // The editor keeps one line ending, so only a file with mixed endings reads back differently.
+        _savedText = format.HadMixedLineEndings ? Editor.GetText() : text;
+        _savedHash = SHA256.HashData(bytes);
+        _isDirty = false;
+        ChangedOnDiskBar.IsOpen = false;
+        _preview.SetDocumentPath(FilePath);
+        StartWatching();
+        // After the usual pause, so a tab that several files opened in a row pass through quickly
+        // never renders a preview.
+        _analysisTimer.Stop();
+        _analysisTimer.Start();
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        LastLoadUiTime = System.Diagnostics.Stopwatch.GetElapsedTime(uiStarted);
     }
 
     /// <summary>How long the last load held the UI thread after reading the file (used by the self-test).</summary>
@@ -521,11 +551,13 @@ public sealed partial class DocumentView : UserControl
     /// open auto-save waits, so a file the user deleted on purpose isn't created again behind their
     /// back. Saving by hand creates it again, and so does auto-save once the bar is closed.
     /// </summary>
-    private void ShowDeletedOnDisk()
+    private void ShowDeletedOnDisk(bool fromLastSession = false)
     {
         if (_closed) return;
-        ChangedOnDiskBar.Title = "File deleted";
-        ChangedOnDiskBar.Message = "This file was deleted or moved on disk. Your text is still here: save it to create the file again.";
+        ChangedOnDiskBar.Title = fromLastSession ? "File not found" : "File deleted";
+        ChangedOnDiskBar.Message = fromLastSession
+            ? "This file couldn't be found, so this is the copy kept when markdowny last closed. Save it to create the file again."
+            : "This file was deleted or moved on disk. Your text is still here: save it to create the file again.";
         ReloadButton.Visibility = Visibility.Collapsed;
         _showingDeleted = true;
         ChangedOnDiskBar.IsOpen = true;

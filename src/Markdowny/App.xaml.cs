@@ -22,6 +22,9 @@ public partial class App : Application
 
     public static void SaveSettings() => s_store?.Save(Settings);
 
+    /// <summary>The files open when markdowny last closed; kept beside the settings.</summary>
+    public static SessionStore? Session { get; private set; }
+
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToList();
@@ -49,6 +52,7 @@ public partial class App : Application
         if (selfTestLog is not null) ErrorLog.FilePath = Path.Combine(settingsDirectory, "crash.log");
         s_store = new SettingsStore(Path.Combine(settingsDirectory, "settings.json"));
         Settings = s_store.Load();
+        Session = new SessionStore(settingsDirectory);
 
         _window = new MainWindow(Settings);
         _window.Activate();
@@ -70,7 +74,20 @@ public partial class App : Application
             Environment.Exit(exitCode);
         }
 
-        SafeAsync.Run(() => _window.OpenStartupFilesAsync(arguments));
+        var window = _window;
+        SafeAsync.Run(async () =>
+        {
+            // The files from last time first, then the ones markdowny was started with (selected last).
+            // Those open whatever happens to the restore: they are what the user asked for now.
+            try
+            {
+                await window.RestoreSessionAsync();
+            }
+            finally
+            {
+                await window.OpenStartupFilesAsync(arguments);
+            }
+        });
     }
 
     private static void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e) =>
