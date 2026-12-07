@@ -40,9 +40,13 @@ public partial class App : Application
                 : Path.Combine(DataDirectory, "self-test.log");
             arguments.Clear();
             ExternalLinks.Suppress = true;
+            // A WebView2 profile of its own: the self-test ends browser processes on purpose, and those
+            // of the real profile may be showing the previews of a markdowny the user has open.
+            PreviewHost.UserDataFolder = Path.Combine(DataDirectory, "WebView2-selftest");
         }
 
         var settingsDirectory = selfTestLog is null ? DataDirectory : Path.Combine(Path.GetTempPath(), $"markdowny-selftest-{Guid.NewGuid():N}");
+        if (selfTestLog is not null) ErrorLog.FilePath = Path.Combine(settingsDirectory, "crash.log");
         s_store = new SettingsStore(Path.Combine(settingsDirectory, "settings.json"));
         Settings = s_store.Load();
 
@@ -57,26 +61,16 @@ public partial class App : Application
             {
                 Directory.Delete(settingsDirectory, recursive: true);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Leave it in the temp folder.
             }
             Environment.Exit(exitCode);
         }
 
-        await _window.OpenStartupFilesAsync(arguments);
+        SafeAsync.Run(() => _window.OpenStartupFilesAsync(arguments));
     }
 
-    private static void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
-    {
-        try
-        {
-            Directory.CreateDirectory(DataDirectory);
-            File.AppendAllText(Path.Combine(DataDirectory, "crash.log"), $"{DateTime.Now:O} {e.Exception}\r\n\r\n");
-        }
-        catch (IOException)
-        {
-            // Nothing more we can do.
-        }
-    }
+    private static void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e) =>
+        ErrorLog.Write(e.Exception);
 }

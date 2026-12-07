@@ -60,7 +60,7 @@ public sealed partial class DocumentView : UserControl
         _settings = settings;
         UntitledName = untitledName;
         InitializeComponent();
-        _preview = new PreviewHost(PreviewView);
+        _preview = new PreviewHost(PreviewBorder);
         _changedOnDiskTitle = ChangedOnDiskBar.Title;
         _changedOnDiskMessage = ChangedOnDiskBar.Message;
 
@@ -88,14 +88,15 @@ public sealed partial class DocumentView : UserControl
         Editor.SelectionChanged += (_, _) => OnSelectionChanged();
         _preview.LocalLinkClicked += (_, path) => LocalLinkClicked?.Invoke(this, path);
         _preview.BlockedLinkClicked += (_, path) => BlockedLinkClicked?.Invoke(this, path);
+        _preview.NeedsRender += (_, _) => OnPreviewNeedsRender();
         Editor.PreviewKeyDown += Editor_PreviewKeyDown;
         // The editor handles clicks itself (placing the caret), so listen for handled releases too.
         Editor.AddHandler(PointerReleasedEvent, new PointerEventHandler(Editor_PointerReleased), handledEventsToo: true);
 
         _analysisTimer.Tick += (_, _) => { _analysisTimer.Stop(); Analyze(); };
         _autoSaveTimer.Tick += (_, _) => { _autoSaveTimer.Stop(); AutoSaveRequested?.Invoke(this, EventArgs.Empty); };
-        _diskCheckTimer.Tick += async (_, _) => { _diskCheckTimer.Stop(); await CheckDiskAsync(); };
-        ChangedOnDiskBar.CloseButtonClick += async (_, _) => await KeepMyVersionAsync();
+        _diskCheckTimer.Tick += (_, _) => { _diskCheckTimer.Stop(); SafeAsync.Run(CheckDiskAsync); };
+        ChangedOnDiskBar.CloseButtonClick += (_, _) => SafeAsync.Run(KeepMyVersionAsync);
 
         ApplySettings(settings);
     }
@@ -335,11 +336,18 @@ public sealed partial class DocumentView : UserControl
         void Release()
         {
             Editor.Unload();
-            PreviewView.Close();
+            _preview.Close();
         }
-        // A view closed before it was ever shown has no drawing resources or WebView2 yet, and
-        // releasing its controls then crashes the app (a tab closed right after it was opened).
-        if (!IsLoaded) return;
+        if (!IsLoaded)
+        {
+            // A view closed before it was ever shown has no drawing resources yet, and releasing the
+            // editor then crashes the app (a tab closed right after it was opened); a tab closed in
+            // the background left the visual tree when another was selected. Either way the editor
+            // is left to the garbage collector, but a preview shown before is let go now: its page
+            // would otherwise stay open in the browser process.
+            _preview.Close();
+            return;
+        }
         Unloaded += (_, _) => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Release);
     }
 
@@ -518,7 +526,7 @@ public sealed partial class DocumentView : UserControl
         return null;
     }
 
-    private async void ReloadFromDisk_Click(object sender, RoutedEventArgs e) => await ReloadFromDiskAsync();
+    private void ReloadFromDisk_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(ReloadFromDiskAsync);
 
     /// <summary>
     /// The changed-on-disk bar's Reload button. If the file can't be read now, the bar opens again
@@ -582,25 +590,26 @@ public sealed partial class DocumentView : UserControl
         _preview.SetColorScheme(theme);
     }
 
-    private async Task RefreshPreviewAsync(RenderedHtml html)
+    /// <summary>Shows rendered Markdown in the preview; if the preview fails, it says so in its place (see <see cref="PreviewHost.RenderAsync"/>).</summary>
+    private Task RefreshPreviewAsync(RenderedHtml html)
     {
-        try
+        _preview.SetColorScheme(RequestedTheme);
+        _preview.SetDocumentPath(FilePath);
+        _preview.LoadRemoteImages = _settings.LoadRemoteImages;
+        return _preview.RenderAsync(html);
+    }
+
+    /// <summary>The preview failed and let its WebView2 go: render it again now if it is on screen, else once it is.</summary>
+    private void OnPreviewNeedsRender()
+    {
+        if (_closed || !_settings.ShowPreview) return;
+        if (IsActive)
         {
-            await _preview.EnsureInitializedAsync();
-            _preview.SetColorScheme(RequestedTheme);
-            _preview.SetDocumentPath(FilePath);
-            _preview.LoadRemoteImages = _settings.LoadRemoteImages;
-            await _preview.RenderAsync(html);
+            Analyze();
         }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or FileNotFoundException)
+        else
         {
-            // WebView2 runtime missing: the editor keeps working without a preview.
-            PreviewBorder.Child = new TextBlock
-            {
-                Margin = new Thickness(16),
-                TextWrapping = TextWrapping.Wrap,
-                Text = "The preview needs the Microsoft Edge WebView2 Runtime. Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and restart markdowny.",
-            };
+            _previewStale = true;
         }
     }
 

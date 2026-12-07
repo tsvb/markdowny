@@ -393,11 +393,33 @@ public static class SelfTest
             // The preview replaces only the blocks an edit changed, and ends up the same as a full render.
             await CheckIncrementalPreviewAsync(window, folder, Check);
 
+            // A preview is released when its tab closes, and comes back when its browser process ends.
+            await CheckPreviewLifetimeAsync(window, folder, Check, screenshots);
+
             // 5. Timings with a large document: logged for comparison between builds, not checked.
             await MeasureLargeDocumentAsync(window, folder, log, Check);
 
             // 6. Pictures of dialogs that need a person to look at them, when asked for.
             if (screenshots is not null) await SaveDialogPicturesAsync(window, folder, screenshots, Check);
+
+            // 7. Nothing failed along the way but the preview processes ended on purpose; and an event
+            // handler that fails is reported, not fatal.
+            var logged = File.Exists(ErrorLog.FilePath) ? await File.ReadAllTextAsync(ErrorLog.FilePath) : "";
+            var unexpected = logged.Split("\r\n\r\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(entry => !entry.EndsWith(" process ended.", StringComparison.Ordinal)).ToList();
+            Check("no event handler or preview update failed", SafeAsync.FailureCount == 0 && unexpected.Count == 0, string.Join(" | ", unexpected));
+            Exception? reported = null;
+            void OnFailed(object? sender, Exception ex) => reported = ex;
+            SafeAsync.Failed += OnFailed;
+            SafeAsync.Run(async () =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("self-test failure");
+            });
+            await WaitUntil(() => reported is not null, TimeSpan.FromSeconds(5));
+            SafeAsync.Failed -= OnFailed;
+            Check("a failing event handler is logged and reported, and the app keeps running",
+                reported?.Message == "self-test failure" && SafeAsync.FailureCount == 1 && (await File.ReadAllTextAsync(ErrorLog.FilePath)).Contains("self-test failure"));
         }
         catch (Exception ex)
         {
@@ -738,6 +760,98 @@ public static class SelfTest
             if (FindDescendant<T>(child, name) is { } found) return found;
         }
         return null;
+    }
+
+    /// <summary>
+    /// A preview lets its page go when its tab closes, even in the background. It comes back by
+    /// itself when its page or browser process ends, and says so instead when that keeps happening.
+    /// </summary>
+    private static async Task CheckPreviewLifetimeAsync(MainWindow window, string folder, Action<string, bool, string> check, string? screenshots)
+    {
+        check("WebView2 Runtime found, and a missing one recognized",
+            PreviewHost.IsRuntimeInstalled() && !PreviewHost.IsRuntimeInstalled(Path.Combine(folder, "no-runtime-here")), "");
+
+        // Each opened in turn, so each is selected and shows its preview.
+        var views = new Dictionary<string, DocumentView>();
+        foreach (var name in new[] { "back", "side", "front" })
+        {
+            var path = Path.Combine(folder, $"{name}.md");
+            await File.WriteAllTextAsync(path, $"# {name}\n");
+            var view = (await window.OpenFileAsync(path))!;
+            if (!await ShowsHeadingAsync(view))
+            {
+                check($"preview lifetime: {name} preview ready", false, view.Preview.Message ?? "");
+                return;
+            }
+            views[name] = view;
+        }
+        var (back, side, front) = (views["back"], views["side"], views["front"]);
+
+        var backCore = back.Preview.Core!;
+        var wasLoaded = back.IsLoaded;
+        await window.CloseDocumentAsync(back);
+        var afterClose = await TryEvaluateAsync(backCore, "1");
+        check("closing a background tab releases its preview", !wasLoaded && afterClose != "1",
+            $"loaded when closed={wasLoaded} script after close={afterClose}");
+
+        // Only a new page counts: the old one may still answer for a moment.
+        async Task<bool> ComesBack(DocumentView view, Microsoft.Web.WebView2.Core.CoreWebView2 old) =>
+            await ShowsHeadingAsync(view, () => view.Preview.Core is { } core && core != old);
+
+        var frontCore = front.Preview.Core!;
+        _ = frontCore.CallDevToolsProtocolMethodAsync("Page.crash", "{}");
+        check("preview comes back after its page process ends", await ComesBack(front, frontCore), front.Preview.Message ?? "");
+
+        // Every preview shares the browser process: the selected tab's comes back at once, another's once selected.
+        frontCore = front.Preview.Core!;
+        var sideCore = side.Preview.Core!;
+        System.Diagnostics.Process.GetProcessById((int)frontCore.BrowserProcessId).Kill();
+        check("preview comes back after its browser process ends", await ComesBack(front, frontCore), front.Preview.Message ?? "");
+        await Task.Delay(1000);
+        var sideWaited = side.Preview.Core is null;
+        await window.OpenFileAsync(side.FilePath!);
+        check("a background tab's preview comes back when it is selected", sideWaited && await ComesBack(side, sideCore),
+            $"waited={sideWaited} {side.Preview.Message}");
+
+        // A third failure within a minute: the preview stops, says so, and starts again when asked.
+        await window.OpenFileAsync(front.FilePath!);
+        frontCore = front.Preview.Core!;
+        _ = frontCore.CallDevToolsProtocolMethodAsync("Page.crash", "{}");
+        var stopped = await WaitUntil(() => front.Preview.Message is not null, TimeSpan.FromSeconds(10));
+        await Task.Delay(1000);
+        check("a preview that keeps failing stops and says why", stopped && front.Preview.Core is null, front.Preview.Message ?? "no message");
+        if (screenshots is not null)
+        {
+            Directory.CreateDirectory(screenshots);
+            await SavePictureAsync(front, Path.Combine(screenshots, "preview-stopped.png"));
+        }
+        front.TextEditor.AddLine(0, "edited");
+        await Task.Delay(1000);
+        check("and doesn't start again by itself", front.Preview.Core is null && front.Preview.Message is not null, "");
+        front.TextEditor.Undo();
+        front.Preview.Reload();
+        check("then starts again when asked", await ComesBack(front, frontCore), front.Preview.Message ?? "");
+
+        await window.CloseDocumentAsync(side);
+        await window.CloseDocumentAsync(front);
+    }
+
+    /// <summary>Waits until the preview shows one heading (and any other condition holds).</summary>
+    private static Task<bool> ShowsHeadingAsync(DocumentView view, Func<bool>? also = null) =>
+        WaitUntilAsync(async () => view.Preview.IsReady && (also?.Invoke() ?? true) && view.Preview.Core is { } core
+            && await TryEvaluateAsync(core, "document.querySelectorAll('#content h1').length") == "1", TimeSpan.FromSeconds(20));
+
+    /// <summary>Runs a script, returning the exception's name instead if it fails (a closed or failed page).</summary>
+    private static async Task<string> TryEvaluateAsync(Microsoft.Web.WebView2.Core.CoreWebView2 core, string script)
+    {
+        try
+        {
+            return await core.ExecuteScriptAsync(script);
+        }
+        catch (Exception ex)
+        {
+            return ex.GetType().Name;
+        }
     }
 
     private static async Task CheckIncrementalPreviewAsync(MainWindow window, string folder, Action<string, bool, string> check)

@@ -107,15 +107,13 @@
             <tcb:TextControlBox x:Name="Editor" HorizontalAlignment="Stretch" />
         </Grid>
 
-        <!-- Preview -->
+        <!-- Preview: PreviewHost puts its WebView2 here, or a message if the preview can't be shown. -->
         <Border
             x:Name="PreviewBorder"
             Grid.Row="2"
             Grid.Column="2"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1,0,0,0"
-            Visibility="Collapsed">
-            <WebView2 x:Name="PreviewView" />
-        </Border>
+            Visibility="Collapsed" />
     </Grid>
 </UserControl>
