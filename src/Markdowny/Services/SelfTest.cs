@@ -390,6 +390,9 @@ public static class SelfTest
             // Saving never overwrites another program's changes or a deleted file unasked, and auto-save says when it fails.
             await CheckSaveSafetyAsync(window, folder, Check);
 
+            // The files open at closing open again at the next start; one that is gone is offered from its copy.
+            await CheckSessionAsync(window, folder, Check);
+
             // The preview replaces only the blocks an edit changed, and ends up the same as a full render.
             await CheckIncrementalPreviewAsync(window, folder, Check);
 
@@ -737,16 +740,195 @@ public static class SelfTest
             App.Settings.AutoSave = false;
             File.SetAttributes(theirsPath, FileAttributes.Normal);
         }
-        await window.CloseDocumentAsync(doc);
+
+        await CheckCloseDeletedFileAsync(window, folder, doc, theirsPath, check);
     }
+
+    /// <summary>
+    /// A tab whose file was deleted on disk holds the only copy of its text: closing it, or the
+    /// window, asks first even with nothing unsaved, and before the watcher has seen the deletion.
+    /// A clean tab whose file is still there closes without asking. Closes <paramref name="doc"/>.
+    /// </summary>
+    private static async Task CheckCloseDeletedFileAsync(MainWindow window, string folder, DocumentView doc, string path, Action<string, bool, string> check)
+    {
+        var root = window.Content.XamlRoot;
+        var keptPath = Path.Combine(folder, "kept.md");
+        await File.WriteAllTextAsync(keptPath, "# Kept\n");
+        var kept = (await window.OpenFileAsync(keptPath))!;
+        var expected = doc.GetText();
+        window.SuppressDialogs = false;
+        try
+        {
+            var closingKept = window.CloseDocumentAsync(kept);
+            var quiet = await WaitUntil(() => closingKept.IsCompleted, TimeSpan.FromSeconds(3));
+            if (!quiet) OpenDialog(root)?.Hide();
+            check("a clean tab whose file is still there closes without asking", quiet && await closingKept && kept.IsClosed, $"quiet={quiet}");
+
+            File.Delete(path);
+            var closingWindow = window.CloseWindowAsync();
+            // Other tabs with unsaved changes come first: "Don't save" moves on to the next (it closes nothing yet).
+            var questions = new List<string>();
+            var askedWindow = false;
+            ContentDialog? answered = null; // Still in the tree while it closes.
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (!closingWindow.IsCompleted && DateTime.UtcNow < deadline)
+            {
+                if (OpenDialog(root) is { Content: string question } prompt && prompt != answered)
+                {
+                    if (question.Contains(doc.DisplayName, StringComparison.Ordinal) && question.Contains("deleted", StringComparison.Ordinal))
+                    {
+                        askedWindow = true;
+                        prompt.Hide(); // Cancel.
+                        answered = prompt;
+                    }
+                    else if (AcceptDialog(prompt, "SecondaryButton"))
+                    {
+                        questions.Add(question);
+                        answered = prompt;
+                    }
+                }
+                await Task.Delay(100);
+            }
+            await closingWindow;
+            check("closing the window asks about a clean tab whose file was just deleted, and canceling keeps it open",
+                askedWindow && !doc.IsDirty && !doc.IsClosed && window.Documents.Contains(doc),
+                $"asked={askedWindow} dirty={doc.IsDirty} closed={doc.IsClosed} before: {string.Join(" | ", questions)}");
+
+            var closingTab = window.CloseDocumentAsync(doc);
+            var askedTab = await WaitUntil(() => OpenDialog(root) is { Content: string s } d && s.Contains("deleted", StringComparison.Ordinal) && AcceptDialog(d), TimeSpan.FromSeconds(5));
+            var closed = await closingTab;
+            var text = File.Exists(path) ? await File.ReadAllTextAsync(path) : null;
+            check("closing a tab whose file was deleted asks, and Save creates the file again",
+                askedTab && closed && doc.IsClosed && text == expected, $"asked={askedTab} closed={closed} {Escape(text ?? "no file")}");
+        }
+        finally
+        {
+            OpenDialog(root)?.Hide();
+            window.SuppressDialogs = true;
+        }
+        if (!doc.IsClosed) await window.CloseDocumentAsync(doc);
+    }
+
+    /// <summary>
+    /// The files open when markdowny closes open again at the next start, through the session file and
+    /// its copies (written and read as the app does, so the trimmed build is checked too). A file that
+    /// can't be found then is offered from the copy of its saved text: kept, it opens in a tab that
+    /// says so and saves to its old path; not kept, the copy is deleted.
+    /// </summary>
+    private static async Task CheckSessionAsync(MainWindow window, string folder, Action<string, bool, string> check)
+    {
+        var store = App.Session!;
+        var root = window.Content.XamlRoot;
+        check("a close that was canceled saved no session", store.Load().Files.Count == 0, $"{store.Load().Files.Count} files");
+
+        var keptPath = Path.GetFullPath(Path.Combine(folder, "session-kept.md"));
+        var gonePath = Path.GetFullPath(Path.Combine(folder, "session-gone.md"));
+        var droppedPath = Path.GetFullPath(Path.Combine(folder, "session-dropped.md"));
+        await File.WriteAllTextAsync(keptPath, "# Kept\n");
+        await File.WriteAllTextAsync(gonePath, "# Gone\nlast saved\n");
+        await File.WriteAllTextAsync(droppedPath, "# Dropped\n");
+        await window.OpenFileAsync(keptPath);
+        var gone = (await window.OpenFileAsync(gonePath))!;
+        await window.OpenFileAsync(droppedPath);
+        gone.TextEditor.AddLine(0, "unsaved"); // Not kept: the copy is the text as last saved.
+        await WaitUntil(() => gone.IsDirty, TimeSpan.FromSeconds(5));
+        await window.OpenFileAsync(keptPath); // Selected at closing.
+        await window.SaveSessionAsync();
+
+        var session = store.Load();
+        var order = new[] { keptPath, gonePath, droppedPath }.Select(p => session.Files.ToList().FindIndex(f => string.Equals(f.Path, p, StringComparison.OrdinalIgnoreCase))).ToArray();
+        check("the session lists the open files in tab order, and the selected one",
+            order[0] >= 0 && order[0] < order[1] && order[1] < order[2] && session.Selected == order[0],
+            $"order={string.Join(",", order)} selected={session.Selected}");
+
+        async Task CloseAllAsync()
+        {
+            foreach (var view in window.Documents.Where(d => d.FilePath is { } p && new[] { keptPath, gonePath, droppedPath }.Contains(p, StringComparer.OrdinalIgnoreCase)).ToList())
+            {
+                await window.CloseDocumentAsync(view);
+            }
+        }
+        DocumentView? Find(string path) => window.Documents.FirstOrDefault(d => string.Equals(d.FilePath, path, StringComparison.OrdinalIgnoreCase));
+
+        // Next start: one file is gone. The question names it, and Escape keeps the copy.
+        await CloseAllAsync();
+        File.Delete(gonePath);
+        string question;
+        window.SuppressDialogs = false;
+        try
+        {
+            var restoring = window.RestoreSessionAsync();
+            var asked = await WaitUntil(() => OpenDialog(root) is { } d && DialogText(d).Contains("session-gone.md", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
+            question = OpenDialog(root) is { } prompt ? DialogText(prompt) : "no dialog";
+            OpenDialog(root)?.Hide();
+            await restoring;
+            if (!asked) question = $"not asked: {question}";
+        }
+        finally
+        {
+            OpenDialog(root)?.Hide();
+            window.SuppressDialogs = true;
+        }
+        var restoredGone = Find(gonePath);
+        check("a file from last time that can't be found is named, and its copy is kept unless the user says not to",
+            !question.StartsWith("not asked", StringComparison.Ordinal) && restoredGone is not null && restoredGone.GetText().Replace("\r\n", "\n") == "# Gone\nlast saved\n"
+                && !restoredGone.IsDirty && restoredGone.HasDiskConflict && restoredGone.ChangedOnDiskMessage.Contains("copy", StringComparison.Ordinal),
+            $"{question} :: {Escape(restoredGone?.GetText() ?? "no tab")} bar={restoredGone?.HasDiskConflict}");
+        var tabs = window.Documents.ToList();
+        var restoredOrder = new[] { keptPath, gonePath, droppedPath }.Select(p => tabs.FindIndex(d => string.Equals(d.FilePath, p, StringComparison.OrdinalIgnoreCase))).ToArray();
+        check("the files from last time open again, in order, with the selected one selected",
+            restoredOrder[0] >= 0 && restoredOrder[0] < restoredOrder[1] && restoredOrder[1] < restoredOrder[2] && window.ActiveDocument?.FilePath == keptPath,
+            $"order={string.Join(",", restoredOrder)} active={window.ActiveDocument?.DisplayName}");
+
+        // Closing again doesn't remember a file that is still missing: closing asked about it already.
+        await window.SaveSessionAsync();
+        session = store.Load();
+        check("a file that can't be found at closing isn't remembered",
+            !session.Files.Any(f => string.Equals(f.Path, gonePath, StringComparison.OrdinalIgnoreCase)) && session.Files.Any(f => string.Equals(f.Path, droppedPath, StringComparison.OrdinalIgnoreCase)),
+            string.Join(" ", session.Files.Select(f => Path.GetFileName(f.Path))));
+        var recreated = await window.SaveAsync(restoredGone!);
+        check("the kept copy saves to the file's old path", recreated && File.Exists(gonePath) && (await File.ReadAllTextAsync(gonePath)).Replace("\r\n", "\n") == "# Gone\nlast saved\n",
+            $"saved={recreated}");
+
+        // Next start: another file is gone, and the user doesn't keep its copy.
+        await CloseAllAsync();
+        File.Delete(droppedPath);
+        var droppedEntry = session.Files.First(f => string.Equals(f.Path, droppedPath, StringComparison.OrdinalIgnoreCase));
+        var declined = false;
+        window.SuppressDialogs = false;
+        try
+        {
+            var restoring = window.RestoreSessionAsync();
+            declined = await WaitUntil(() => OpenDialog(root) is { } d && DialogText(d).Contains("session-dropped.md", StringComparison.Ordinal) && AcceptDialog(d, "SecondaryButton"), TimeSpan.FromSeconds(5));
+            await restoring;
+        }
+        finally
+        {
+            OpenDialog(root)?.Hide();
+            window.SuppressDialogs = true;
+        }
+        check("a copy the user doesn't keep opens no tab and is deleted",
+            declined && Find(droppedPath) is null && Find(keptPath) is not null && store.ReadCopy(droppedEntry) is null,
+            $"declined={declined} tab={Find(droppedPath) is not null} copy={store.ReadCopy(droppedEntry) is not null}");
+        await CloseAllAsync();
+    }
+
+    /// <summary>A dialog's text, whether its content is a string or a text block (scrolled or not).</summary>
+    private static string DialogText(ContentDialog dialog) => dialog.Content switch
+    {
+        string text => text,
+        TextBlock block => block.Text,
+        ScrollViewer { Content: TextBlock block } => block.Text,
+        _ => string.Empty,
+    };
 
     private static ContentDialog? OpenDialog(XamlRoot root) => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
         .Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
 
-    /// <summary>Presses a dialog's primary button, as a click would. Returns false if the button isn't shown yet.</summary>
-    private static bool AcceptDialog(ContentDialog dialog)
+    /// <summary>Presses a dialog's primary button (or <paramref name="buttonName"/>), as a click would. Returns false if the button isn't shown yet.</summary>
+    private static bool AcceptDialog(ContentDialog dialog, string buttonName = "PrimaryButton")
     {
-        if (FindDescendant<Button>(dialog, "PrimaryButton") is not { IsEnabled: true } button) return false;
+        if (FindDescendant<Button>(dialog, buttonName) is not { IsEnabled: true } button) return false;
         if (new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)
             .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke) is not Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider invoke) return false;
         invoke.Invoke();
