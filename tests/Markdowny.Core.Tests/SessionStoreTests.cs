@@ -58,6 +58,18 @@ public sealed class SessionStoreTests : IDisposable
         Assert.Empty(Directory.GetFiles(CopiesDirectory));
     }
 
+    [Fact]
+    public void Clearing_forgets_the_files_and_deletes_every_copy()
+    {
+        var store = new SessionStore(_directory);
+        store.Save([(@"C:\a.md", [1]), (@"C:\b.md", [2])], selected: 0);
+
+        store.Clear();
+        Assert.Empty(store.Load().Files);
+        Assert.False(Directory.Exists(CopiesDirectory));
+        store.Clear(); // Nothing left to clear: no error.
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("""{ "files": null }""")]

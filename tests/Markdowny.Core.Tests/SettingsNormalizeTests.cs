@@ -31,6 +31,13 @@ public class SettingsNormalizeTests
     }
 
     [Fact]
+    public void Settings_saved_before_reopening_files_existed_reopen_files()
+    {
+        Assert.True(LoadJson("""{ "autoSave": true }""").ReopenFiles);
+        Assert.False(LoadJson("""{ "reopenFiles": false }""").ReopenFiles);
+    }
+
+    [Fact]
     public void Null_values_become_defaults()
     {
         var settings = LoadJson("""{ "fontFamily": null, "recentFiles": null }""");

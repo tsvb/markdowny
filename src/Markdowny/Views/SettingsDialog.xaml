@@ -116,7 +116,7 @@
                 <ToggleSwitch x:Name="HighlightLineSwitch" AutomationProperties.Name="Highlight the current line" Style="{StaticResource RowSwitchStyle}" />
             </Grid>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Saving" />
+            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Files" />
             <Grid Style="{StaticResource RowStyle}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -129,6 +129,19 @@
                 <TextBlock Style="{StaticResource RowLabelStyle}" Text="Save files automatically" />
                 <TextBlock Style="{StaticResource RowDescriptionStyle}" Text="After a pause in typing, and when you switch to another app." />
                 <ToggleSwitch x:Name="AutoSaveSwitch" AutomationProperties.Name="Save files automatically" Style="{StaticResource RowSwitchStyle}" />
+            </Grid>
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Reopen files from last time" />
+                <TextBlock Style="{StaticResource RowDescriptionStyle}" Text="When markdowny starts, it opens the files you had open when you last closed it." />
+                <ToggleSwitch x:Name="ReopenFilesSwitch" AutomationProperties.Name="Reopen files from last time" Style="{StaticResource RowSwitchStyle}" />
             </Grid>
 
             <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Preview" />

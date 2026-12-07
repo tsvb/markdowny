@@ -179,11 +179,12 @@ public sealed partial class MainWindow : Window
     /// <summary>
     /// Opens the files that were open when markdowny last closed, in their order, and selects the one
     /// that was selected. For a file that can't be found now, asks whether to keep the copy saved at
-    /// closing (in a tab that saves to the file's old path) or let it go.
+    /// closing (in a tab that saves to the file's old path) or let it go. Nothing, if reopening files
+    /// is turned off.
     /// </summary>
     public async Task RestoreSessionAsync()
     {
-        if (App.Session is not { } store) return;
+        if (App.Session is not { } store || !_settings.ReopenFiles) return;
         var session = await Task.Run(store.Load);
         if (session.Files.Count == 0) return;
 
@@ -265,11 +266,17 @@ public sealed partial class MainWindow : Window
     /// <summary>
     /// Remembers the files open now, with a copy of each one's saved text, so the next start opens them
     /// again. A file that can't be found now isn't remembered: closing asked about it already, and the
-    /// user chose not to save it. Called once every close question has been answered.
+    /// user chose not to save it. Called once every close question has been answered. With reopening
+    /// files turned off, forgets the last session and its copies instead.
     /// </summary>
     internal async Task SaveSessionAsync()
     {
         if (App.Session is not { } store) return;
+        if (!_settings.ReopenFiles)
+        {
+            await Task.Run(store.Clear);
+            return;
+        }
         var views = Documents.Where(d => d.FilePath is not null).ToList();
         var found = await Task.WhenAll(views.Select(v => Task.Run(() => File.Exists(v.FilePath!))));
         var files = new List<(string Path, byte[]? Copy)>();
@@ -1009,8 +1016,11 @@ public sealed partial class MainWindow : Window
         var dialog = new SettingsDialog(_settings);
         if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
+            var reopened = _settings.ReopenFiles;
             dialog.ApplyTo(_settings);
             ApplySettingsToAll();
+            // Turned off: the copies of the files' text kept for reopening go now, not at closing.
+            if (reopened && !_settings.ReopenFiles && App.Session is { } store) await Task.Run(store.Clear);
         }
     }
 

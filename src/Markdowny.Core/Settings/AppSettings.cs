@@ -35,6 +35,8 @@ public sealed class AppSettings
     public bool ShowPreview { get; set; }
     public bool ShowStatusBar { get; set; } = true;
     public bool AutoSave { get; set; }
+    /// <summary>Whether the files open when markdowny closes open again at the next start (see <see cref="SessionStore"/>).</summary>
+    public bool ReopenFiles { get; set; } = true;
     /// <summary>Whether the preview loads https images from the web (a document's author can see when it is opened).</summary>
     public bool LoadRemoteImages { get; set; } = true;
     public bool UseSpacesForTabs { get; set; } = true;
