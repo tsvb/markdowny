@@ -142,8 +142,13 @@ public sealed partial class DocumentView : UserControl
         }
     }
 
-    /// <summary>A new, empty, unchanged document can be replaced when a file is opened.</summary>
-    public bool IsPristine => FilePath is null && !IsDirty && Editor.CharacterCount() == 0;
+    /// <summary>
+    /// A new, empty, unchanged document can be replaced when a file is opened; not while a file is
+    /// loading into it (two files opened at once would otherwise load into the same tab).
+    /// </summary>
+    public bool IsPristine => FilePath is null && !IsDirty && !_loading && Editor.CharacterCount() == 0;
+
+    private bool _loading;
 
     public LineEndingKind LineEnding => EditorAdapter.ToKind(Editor.LineEnding);
 
@@ -153,31 +158,39 @@ public sealed partial class DocumentView : UserControl
 
     public async Task LoadAsync(string path)
     {
-        var bytes = await File.ReadAllBytesAsync(path);
-        // Decoding and hashing stay on the UI thread: at 2 MB they are a small part of LoadText's
-        // time, and a worker thread made opening slower overall (self-test timings).
-        var uiStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        var (text, format) = TextFileCodec.Decode(bytes);
-        Editor.LoadText(text, autodetectTabsSpaces: true);
-        _textVersion++;
-        _analysis?.Cancel();
-        Editor.LineEnding = EditorAdapter.FromKind(format.LineEnding);
-        Editor.SetCursorPosition(0, 0);
-        FilePath = Path.GetFullPath(path);
-        Format = format;
-        // The editor keeps one line ending, so only a file with mixed endings reads back differently.
-        _savedText = format.HadMixedLineEndings ? Editor.GetText() : text;
-        _savedHash = SHA256.HashData(bytes);
-        _isDirty = false;
-        ChangedOnDiskBar.IsOpen = false;
-        _preview.SetDocumentPath(FilePath);
-        StartWatching();
-        // After the usual pause, so a tab that several files opened in a row pass through quickly
-        // never renders a preview.
-        _analysisTimer.Stop();
-        _analysisTimer.Start();
-        StateChanged?.Invoke(this, EventArgs.Empty);
-        LastLoadUiTime = System.Diagnostics.Stopwatch.GetElapsedTime(uiStarted);
+        _loading = true;
+        try
+        {
+            var bytes = await File.ReadAllBytesAsync(path);
+            // Decoding and hashing stay on the UI thread: at 2 MB they are a small part of LoadText's
+            // time, and a worker thread made opening slower overall (self-test timings).
+            var uiStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            var (text, format) = TextFileCodec.Decode(bytes);
+            Editor.LoadText(text, autodetectTabsSpaces: true);
+            _textVersion++;
+            _analysis?.Cancel();
+            Editor.LineEnding = EditorAdapter.FromKind(format.LineEnding);
+            Editor.SetCursorPosition(0, 0);
+            FilePath = Path.GetFullPath(path);
+            Format = format;
+            // The editor keeps one line ending, so only a file with mixed endings reads back differently.
+            _savedText = format.HadMixedLineEndings ? Editor.GetText() : text;
+            _savedHash = SHA256.HashData(bytes);
+            _isDirty = false;
+            ChangedOnDiskBar.IsOpen = false;
+            _preview.SetDocumentPath(FilePath);
+            StartWatching();
+            // After the usual pause, so a tab that several files opened in a row pass through quickly
+            // never renders a preview.
+            _analysisTimer.Stop();
+            _analysisTimer.Start();
+            StateChanged?.Invoke(this, EventArgs.Empty);
+            LastLoadUiTime = System.Diagnostics.Stopwatch.GetElapsedTime(uiStarted);
+        }
+        finally
+        {
+            _loading = false;
+        }
     }
 
     /// <summary>How long the last load held the UI thread after reading the file (used by the self-test).</summary>

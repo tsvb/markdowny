@@ -23,7 +23,8 @@ rendered preview are there when you want them.
 - **Markdown editing**: highlighting that dims Markdown syntax and understands code blocks, tables,
   and front matter; formatting shortcuts, smart lists (Enter continues
   a list or quote, Tab and Shift+Tab indent items), wrap a selection in `*`, `_`, `` ` `` or brackets.
-- **Tabs**, recent files, drag and drop, and opening files from the command line.
+- **Tabs**, recent files, drag and drop, and opening files from the command line. One window:
+  files opened while markdowny runs, from File Explorer or the command line, open as tabs in it.
 - **Keeps your files as they were**: encoding, byte order mark, and line endings (LF or CRLF)
   are detected on open and written back unchanged. New files are UTF-8 with LF endings; switch
   endings from the status bar. A file that mixes line endings is marked "mixed" there and is saved

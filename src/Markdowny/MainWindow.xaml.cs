@@ -94,6 +94,20 @@ public sealed partial class MainWindow : Window
         if (Tabs.TabItems.Count == 0) NewDocument();
     }
 
+    /// <summary>
+    /// Files another markdowny was started with (from File Explorer, say) open here, in tabs, and
+    /// the window comes to the front. Refused while the window is closing: that markdowny then waits,
+    /// and opens its own window once this one has closed.
+    /// </summary>
+    internal bool OpenFromOtherInstance(IReadOnlyList<string> paths)
+    {
+        if (_closePending || _closeConfirmed) return false;
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
+        Activate();
+        SafeAsync.Run(() => OpenStartupFilesAsync(paths));
+        return true;
+    }
+
     /// <summary>"Untitled", then "Untitled 2", and so on: the first name no open untitled tab uses.</summary>
     private string NextUntitledName()
     {
@@ -506,6 +520,8 @@ public sealed partial class MainWindow : Window
             _settings.WindowHeight = AppWindow.Size.Height;
         }
         App.SaveSettings();
+        // After saving: a markdowny started from now on opens its own window, and reads these settings.
+        SingleInstance.Primary?.Stop();
         Close();
     }
 
