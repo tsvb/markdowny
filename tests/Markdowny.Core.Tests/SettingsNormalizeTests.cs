@@ -4,6 +4,18 @@ namespace Markdowny.Core.Tests;
 
 public class SettingsNormalizeTests
 {
+    [Fact]
+    public void Adding_the_file_already_at_the_top_of_recent_files_changes_nothing()
+    {
+        var settings = new AppSettings();
+        Assert.True(settings.AddRecentFile(@"C:\a.md"));
+        Assert.True(settings.AddRecentFile(@"C:\b.md"));
+        Assert.False(settings.AddRecentFile(@"C:\b.md"));
+        Assert.True(settings.AddRecentFile(@"c:\B.md")); // A new spelling is recorded.
+        Assert.True(settings.AddRecentFile(@"C:\a.md"));
+        Assert.Equal([@"C:\a.md", @"c:\B.md"], settings.RecentFiles);
+    }
+
     private static AppSettings LoadJson(string json)
     {
         var path = Path.Combine(Path.GetTempPath(), $"markdowny-test-{Guid.NewGuid():N}.json");

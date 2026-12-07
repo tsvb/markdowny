@@ -139,13 +139,34 @@
             BorderThickness="0,1,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
+                <!-- The word count gives way first in a narrow window. -->
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="PositionText" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-            <TextBlock x:Name="StatsText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+            <TextBlock x:Name="StatsText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            <!-- Shown while the active document's last auto-save failed; hovering or clicking says why. -->
+            <Button
+                x:Name="AutoSaveIndicator"
+                Grid.Column="2"
+                Padding="6,0"
+                VerticalAlignment="Center"
+                AutomationProperties.Name="Not auto-saved"
+                Background="Transparent"
+                BorderThickness="0"
+                Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <FontIcon FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}" Glyph="&#xE7BA;" />
+                    <TextBlock Foreground="{ThemeResource SystemFillColorCautionBrush}" Style="{StaticResource CaptionTextBlockStyle}" Text="Not auto-saved" />
+                </StackPanel>
+                <Button.Flyout>
+                    <Flyout>
+                        <TextBlock x:Name="AutoSaveReasonText" MaxWidth="320" TextWrapping="Wrap" />
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
             <DropDownButton x:Name="LineEndingButton" Grid.Column="3" Padding="6,0" FontSize="12" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Line endings">
                 <DropDownButton.Flyout>
                     <MenuFlyout>

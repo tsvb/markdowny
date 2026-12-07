@@ -385,7 +385,10 @@ public static class SelfTest
             foreach (var b in burst) await window.CloseDocumentAsync(b);
 
             // Saving never loses characters, and files, documents, and dialogs that once crashed the app don't.
-            await CheckRecoveryAsync(window, folder, Check);
+            await CheckRecoveryAsync(window, folder, Check, screenshots);
+
+            // Saving never overwrites another program's changes or a deleted file unasked, and auto-save says when it fails.
+            await CheckSaveSafetyAsync(window, folder, Check);
 
             // The preview replaces only the blocks an edit changed, and ends up the same as a full render.
             await CheckIncrementalPreviewAsync(window, folder, Check);
@@ -427,7 +430,7 @@ public static class SelfTest
     /// A file's encoding can't store a typed character; a reload fails; a document is nested too
     /// deeply to render; two dialogs are asked for at once. Each used to lose data or end the app.
     /// </summary>
-    private static async Task CheckRecoveryAsync(MainWindow window, string folder, Action<string, bool, string> check)
+    private static async Task CheckRecoveryAsync(MainWindow window, string folder, Action<string, bool, string> check, string? screenshots)
     {
         // Windows-1252 can't store "→": saving refuses (the convert prompt is declined while dialogs
         // are suppressed) instead of writing "?", and saves every character once converted to UTF-8.
@@ -442,25 +445,55 @@ public static class SelfTest
         var onDisk = await File.ReadAllBytesAsync(ansiPath);
         check("a character windows-1252 can't store is never saved as '?'", !saved && !autoSaved && onDisk.SequenceEqual(ansiBytes) && ansiDoc.IsDirty,
             $"{ansiDoc.Format.EncodingName} saved={saved} auto={autoSaved} {Convert.ToHexString(onDisk)}");
+        var content = (FrameworkElement)window.Content;
+        var indicator = (UIElement)content.FindName("AutoSaveIndicator");
+        check("the status bar says why auto-save didn't save it",
+            ansiDoc.AutoSaveProblem?.Contains("UTF-8", StringComparison.Ordinal) == true && indicator.Visibility == Visibility.Visible,
+            $"{indicator.Visibility}: {ansiDoc.AutoSaveProblem ?? "none"}");
+        if (screenshots is not null)
+        {
+            // How the status bar looks with the problem shown, at the usual width and at the narrowest.
+            Directory.CreateDirectory(screenshots);
+            var statusBar = (UIElement)content.FindName("StatusBar");
+            await Task.Delay(300);
+            await SavePictureAsync(statusBar, Path.Combine(screenshots, "status-not-auto-saved.png"));
+            var size = window.AppWindow.Size;
+            window.AppWindow.Resize(new Windows.Graphics.SizeInt32(480, size.Height));
+            await Task.Delay(800);
+            await SavePictureAsync(statusBar, Path.Combine(screenshots, "status-not-auto-saved-narrow.png"));
+            window.AppWindow.Resize(size);
+            await Task.Delay(500);
+        }
         ansiDoc.ConvertToUtf8();
         var converted = await window.SaveAsync(ansiDoc);
         var utf8Text = new UTF8Encoding(false, true).GetString(await File.ReadAllBytesAsync(ansiPath));
         check("converted to UTF-8, it saves every character", converted && utf8Text == "café\narrow →\n" && ansiDoc.Format.EncodingName == "UTF-8" && !ansiDoc.IsDirty,
             $"{Escape(utf8Text)} {ansiDoc.Format.EncodingName}");
+        check("a save that succeeds clears the auto-save problem", ansiDoc.AutoSaveProblem is null && indicator.Visibility == Visibility.Collapsed,
+            $"{indicator.Visibility}: {ansiDoc.AutoSaveProblem ?? ""}");
         await window.CloseDocumentAsync(ansiDoc);
 
-        // Reload after the file was deleted keeps the user's version and says why, instead of crashing.
+        // Reload after the file was deleted keeps the user's version and says the file is gone,
+        // instead of crashing; a file another program holds open says why it couldn't be reloaded.
         var gonePath = Path.Combine(folder, "gone.md");
         await File.WriteAllTextAsync(gonePath, "# Gone\n");
         var goneDoc = (await window.OpenFileAsync(gonePath))!;
         goneDoc.TextEditor.AddLine(0, "mine");
         await File.WriteAllTextAsync(gonePath, "# Theirs\n");
         var barShown = await WaitUntil(() => goneDoc.HasDiskConflict, TimeSpan.FromSeconds(5));
+        using (new FileStream(gonePath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await goneDoc.ReloadFromDiskAsync();
+        }
+        var lockedMessage = goneDoc.ChangedOnDiskMessage;
+        check("reloading a file another program holds open keeps my version and says why",
+            barShown && goneDoc.HasDiskConflict && goneDoc.GetText().StartsWith("mine", StringComparison.Ordinal) && lockedMessage.StartsWith("Couldn't reload", StringComparison.Ordinal),
+            $"bar={barShown}/{goneDoc.HasDiskConflict} {lockedMessage}");
         File.Delete(gonePath);
         await goneDoc.ReloadFromDiskAsync();
-        check("reloading a deleted file keeps my version and says why",
-            barShown && goneDoc.HasDiskConflict && goneDoc.GetText().StartsWith("mine", StringComparison.Ordinal) && goneDoc.ChangedOnDiskMessage.StartsWith("Couldn't reload", StringComparison.Ordinal),
-            $"bar={barShown}/{goneDoc.HasDiskConflict} {goneDoc.ChangedOnDiskMessage}");
+        check("reloading a deleted file keeps my version and says it was deleted",
+            goneDoc.HasDiskConflict && goneDoc.GetText().StartsWith("mine", StringComparison.Ordinal) && goneDoc.ChangedOnDiskMessage.Contains("deleted", StringComparison.Ordinal),
+            $"bar={goneDoc.HasDiskConflict} {goneDoc.ChangedOnDiskMessage}");
         await window.CloseDocumentAsync(goneDoc);
 
         // A document nested too deeply for Markdig: the preview says so, export reports it, and both
@@ -537,8 +570,175 @@ public static class SelfTest
         await window.CloseDocumentAsync(unsaved);
     }
 
+    /// <summary>
+    /// Ctrl+S on a file another program changed asks first; a deleted file is reported and saved
+    /// again only by hand; the same file opened twice at once gets one tab; auto-save failures show.
+    /// </summary>
+    private static async Task CheckSaveSafetyAsync(MainWindow window, string folder, Action<string, bool, string> check)
+    {
+        var root = window.Content.XamlRoot;
+
+        // Ctrl+S after another program changed the file: the prompt appears, and canceling leaves their version.
+        var theirsPath = Path.Combine(folder, "theirs.md");
+        await File.WriteAllTextAsync(theirsPath, "# Original\n");
+        var doc = (await window.OpenFileAsync(theirsPath))!;
+        doc.TextEditor.AddLine(0, "mine");
+        await File.WriteAllTextAsync(theirsPath, "# Theirs\n");
+        window.SuppressDialogs = false;
+        bool asked, savedAfterCancel;
+        try
+        {
+            var saving = window.SaveAsync(doc);
+            asked = await WaitUntil(() => OpenDialog(root)?.Title as string == "File changed on disk", TimeSpan.FromSeconds(5));
+            OpenDialog(root)?.Hide(); // Cancel.
+            savedAfterCancel = await saving;
+        }
+        finally
+        {
+            window.SuppressDialogs = true;
+        }
+        var text = await File.ReadAllTextAsync(theirsPath);
+        check("Ctrl+S on a file changed on disk asks first, and canceling keeps their version",
+            asked && !savedAfterCancel && text == "# Theirs\n" && doc.IsDirty && doc.HasDiskConflict,
+            $"asked={asked} saved={savedAfterCancel} {Escape(text)} bar={doc.HasDiskConflict}");
+        // Keeping my version (closing the bar) accepts what is on disk: Ctrl+S then saves without asking.
+        await doc.KeepMyVersionAsync();
+        var keptSaved = await window.SaveAsync(doc);
+        text = await File.ReadAllTextAsync(theirsPath);
+        check("after keeping my version, Ctrl+S saves it", keptSaved && text.StartsWith("mine\n", StringComparison.Ordinal) && !doc.IsDirty, Escape(text));
+
+        // A file deleted on disk: the bar says so; the file comes back by saving, or when another program restores it.
+        File.Delete(theirsPath);
+        var deletedShown = await WaitUntil(() => doc.HasDiskConflict && doc.ChangedOnDiskMessage.Contains("deleted", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
+        var content = doc.GetText();
+        await File.WriteAllTextAsync(theirsPath, content);
+        var barGone = await WaitUntil(() => !doc.HasDiskConflict, TimeSpan.FromSeconds(5));
+        check("a file deleted on disk is reported, and the report goes away when the file is back", deletedShown && barGone,
+            $"shown={deletedShown} gone={barGone} {doc.ChangedOnDiskMessage}");
+        File.Delete(theirsPath);
+        await WaitUntil(() => doc.HasDiskConflict, TimeSpan.FromSeconds(5));
+        var recreated = await window.SaveAsync(doc);
+        check("saving a deleted file creates it again", recreated && File.Exists(theirsPath) && !doc.HasDiskConflict, $"saved={recreated} bar={doc.HasDiskConflict}");
+
+        // Programs (and git) that save by writing a new file and renaming it over the old one, or by
+        // deleting the file and writing it again, change the file; they don't delete it.
+        var tempPath = Path.Combine(folder, "theirs.tmp");
+        await File.WriteAllTextAsync(tempPath, "# Renamed over\n");
+        File.Move(tempPath, theirsPath, overwrite: true);
+        var renameReloaded = await WaitUntil(() => doc.GetText().StartsWith("# Renamed over", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
+        await Task.Delay(1000);
+        check("a clean tab reloads a file renamed over it, without a bar", renameReloaded && !doc.HasDiskConflict, $"{Escape(doc.GetText())} bar={doc.HasDiskConflict}");
+        File.Delete(theirsPath);
+        await File.WriteAllTextAsync(theirsPath, "# Written again\n");
+        var rewriteReloaded = await WaitUntil(() => doc.GetText().StartsWith("# Written again", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
+        await Task.Delay(1000);
+        check("a clean tab reloads a file deleted and written again, without a bar", rewriteReloaded && !doc.HasDiskConflict, $"{Escape(doc.GetText())} bar={doc.HasDiskConflict}");
+        doc.TextEditor.AddLine(0, "mine");
+        await File.WriteAllTextAsync(tempPath, "# Theirs, renamed over\n");
+        File.Move(tempPath, theirsPath, overwrite: true);
+        var changedShown = await WaitUntil(() => doc.HasDiskConflict, TimeSpan.FromSeconds(5));
+        await Task.Delay(1000);
+        check("a dirty tab says a file renamed over it changed, not that it was deleted",
+            changedShown && doc.HasDiskConflict && !doc.ChangedOnDiskMessage.Contains("deleted", StringComparison.Ordinal),
+            $"bar={doc.HasDiskConflict} {doc.ChangedOnDiskMessage}");
+        await doc.ReloadFromDiskAsync();
+
+        // The same file opened twice at once (dropped twice, or a recent file clicked twice) gets one tab.
+        // A file that asks before opening (it looks binary), opened twice: the second open waited for
+        // the first one's prompt, and used to ask again and open a second tab once the first had loaded.
+        var binaryPath = Path.Combine(folder, "binary.md");
+        await File.WriteAllBytesAsync(binaryPath, [(byte)'#', (byte)' ', (byte)'x', 0, (byte)'\n']);
+        int tabs, prompts = 0;
+        DocumentView?[] opens;
+        window.SuppressDialogs = false;
+        try
+        {
+            var first = window.OpenFileAsync(binaryPath);
+            var second = window.OpenFileAsync(binaryPath);
+            // Accept every prompt that comes, whatever the order.
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            ContentDialog? accepted = null; // Still in the tree while it closes.
+            while (!(first.IsCompleted && second.IsCompleted) && DateTime.UtcNow < deadline)
+            {
+                if (OpenDialog(root) is { } prompt && prompt != accepted && AcceptDialog(prompt))
+                {
+                    accepted = prompt;
+                    prompts++;
+                }
+                await Task.Delay(100);
+            }
+            opens = await Task.WhenAll(first, second);
+        }
+        finally
+        {
+            window.SuppressDialogs = true;
+        }
+        tabs = window.Documents.Count(d => string.Equals(d.FilePath, Path.GetFullPath(binaryPath), StringComparison.OrdinalIgnoreCase));
+        check("the same file opened twice at once asks once and gets one tab", tabs == 1 && prompts == 1 && opens[0] is not null && opens[0] == opens[1],
+            $"tabs={tabs} prompts={prompts}");
+        foreach (var opened in window.Documents.Where(d => string.Equals(d.FilePath, Path.GetFullPath(binaryPath), StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            await window.CloseDocumentAsync(opened);
+        }
+
+        // Auto-save that fails shows why in the status bar, and the next save that works clears it.
+        App.Settings.AutoSave = true;
+        try
+        {
+            File.SetAttributes(theirsPath, FileAttributes.ReadOnly);
+            doc.TextEditor.AddLine(0, "read-only");
+            var readOnlyShown = await WaitUntil(() => doc.AutoSaveProblem is not null, TimeSpan.FromSeconds(8));
+            check("auto-save to a read-only file shows why it didn't save", readOnlyShown && doc.IsDirty, doc.AutoSaveProblem ?? "none");
+            File.SetAttributes(theirsPath, FileAttributes.Normal);
+
+            using (new FileStream(theirsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                doc.AutoSaveProblem = null;
+                doc.TextEditor.AddLine(0, "locked");
+                var lockedShown = await WaitUntil(() => doc.AutoSaveProblem is not null, TimeSpan.FromSeconds(8));
+                check("auto-save to a file another program holds open shows why it didn't save",
+                    lockedShown && doc.AutoSaveProblem!.Contains("couldn't read the file", StringComparison.Ordinal),
+                    doc.AutoSaveProblem ?? "none");
+            }
+
+            doc.TextEditor.AddLine(0, "free again");
+            var cleared = await WaitUntil(() => !doc.IsDirty && doc.AutoSaveProblem is null, TimeSpan.FromSeconds(8));
+            text = await File.ReadAllTextAsync(theirsPath);
+            check("once the file can be written, auto-save saves and clears the problem", cleared && text.StartsWith("free again\n", StringComparison.Ordinal),
+                $"dirty={doc.IsDirty} problem={doc.AutoSaveProblem ?? "none"} {Escape(text)}");
+        }
+        finally
+        {
+            App.Settings.AutoSave = false;
+            File.SetAttributes(theirsPath, FileAttributes.Normal);
+        }
+        await window.CloseDocumentAsync(doc);
+    }
+
     private static ContentDialog? OpenDialog(XamlRoot root) => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
         .Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
+
+    /// <summary>Presses a dialog's primary button, as a click would. Returns false if the button isn't shown yet.</summary>
+    private static bool AcceptDialog(ContentDialog dialog)
+    {
+        if (FindDescendant<Button>(dialog, "PrimaryButton") is not { IsEnabled: true } button) return false;
+        if (new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)
+            .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke) is not Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider invoke) return false;
+        invoke.Invoke();
+        return true;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject parent, string name) where T : FrameworkElement
+    {
+        var count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(parent, i);
+            if (child is T match && match.Name == name) return match;
+            if (FindDescendant<T>(child, name) is { } found) return found;
+        }
+        return null;
+    }
 
     private static async Task CheckIncrementalPreviewAsync(MainWindow window, string folder, Action<string, bool, string> check)
     {

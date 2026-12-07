@@ -59,11 +59,18 @@ public sealed class AppSettings
         RecentFiles = (RecentFiles ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Take(MaxRecentFiles).ToList();
     }
 
-    public void AddRecentFile(string path)
+    /// <summary>
+    /// Moves <paramref name="path"/> to the top of the recent files. Returns false if it was already
+    /// there with the same spelling, so callers can skip saving the settings and rebuilding the menu
+    /// (every save of the current file, auto-saves included, comes here).
+    /// </summary>
+    public bool AddRecentFile(string path)
     {
+        if (RecentFiles.Count > 0 && string.Equals(RecentFiles[0], path, StringComparison.Ordinal)) return false;
         RecentFiles.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
         RecentFiles.Insert(0, path);
         if (RecentFiles.Count > MaxRecentFiles) RecentFiles.RemoveRange(MaxRecentFiles, RecentFiles.Count - MaxRecentFiles);
+        return true;
     }
 }
 
