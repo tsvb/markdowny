@@ -309,14 +309,19 @@ public sealed partial class MainWindow : Window
         return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
     }
 
-    /// <summary>Closes a document's tab, asking to save unsaved changes. Returns false if cancelled.</summary>
+    /// <summary>
+    /// Closes a document's tab, asking to save unsaved changes, or a file that was deleted or moved
+    /// on disk. Returns false if canceled.
+    /// </summary>
     public Task<bool> CloseDocumentAsync(DocumentView view) =>
         CloseTabAsync(Tabs.TabItems.OfType<TabViewItem>().First(t => ReferenceEquals(t.Content, view)));
 
     private async Task<bool> CloseTabAsync(TabViewItem tab)
     {
         var view = (DocumentView)tab.Content;
-        if (view.IsDirty && !await ConfirmSaveAsync(view)) return false;
+        var fileMissing = await view.IsFileMissingAsync();
+        if (view.IsClosed) return true; // Closed by another request while the disk was checked.
+        if ((view.IsDirty || fileMissing) && !await ConfirmSaveAsync(view, fileMissing)) return false;
         RemoveTab(view);
         if (Tabs.TabItems.Count == 0) NewDocument();
         return true;
@@ -403,15 +408,21 @@ public sealed partial class MainWindow : Window
         return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
     }
 
-    /// <summary>Asks whether to save unsaved changes. Returns false if the user cancels.</summary>
-    private async Task<bool> ConfirmSaveAsync(DocumentView view)
+    /// <summary>
+    /// Asks whether to save unsaved changes, or, when <paramref name="fileMissing"/>, whether to save
+    /// a file that was deleted or moved on disk (closing it would lose its text). Returns false if the
+    /// user cancels.
+    /// </summary>
+    private async Task<bool> ConfirmSaveAsync(DocumentView view, bool fileMissing = false)
     {
         if (SuppressDialogs) return true;
         Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().First(t => ReferenceEquals(t.Content, view));
         var dialog = new ContentDialog
         {
             Title = "markdowny",
-            Content = $"Do you want to save changes to {view.DisplayName}?",
+            Content = fileMissing
+                ? $"{view.DisplayName} was deleted or moved on disk. Do you want to save it to create the file again?"
+                : $"Do you want to save changes to {view.DisplayName}?",
             PrimaryButtonText = "Save",
             SecondaryButtonText = "Don't save",
             CloseButtonText = "Cancel",
@@ -500,9 +511,13 @@ public sealed partial class MainWindow : Window
         try
         {
             _openDialog?.Hide();
-            foreach (var view in Documents.Where(d => d.IsDirty).ToList())
+            // Every file is looked for at once, so files on a slow network share don't wait in turn.
+            var documents = Documents.ToList();
+            var missing = await Task.WhenAll(documents.Select(d => d.IsFileMissingAsync()));
+            foreach (var (view, fileMissing) in documents.Zip(missing))
             {
-                if (!await ConfirmSaveAsync(view)) return;
+                if (view.IsClosed || !(view.IsDirty || fileMissing)) continue;
+                if (!await ConfirmSaveAsync(view, fileMissing)) return;
             }
         }
         finally

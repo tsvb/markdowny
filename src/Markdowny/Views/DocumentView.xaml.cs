@@ -212,6 +212,14 @@ public sealed partial class DocumentView : UserControl
     public bool HasDiskConflict => ChangedOnDiskBar.IsOpen;
 
     /// <summary>
+    /// The document's file is gone from disk (deleted or moved), so the editor holds the only copy of
+    /// its text even when nothing is unsaved. Looks at the disk itself, on a worker thread: the watcher
+    /// may not have reported the deletion yet, and some folders can't be watched at all.
+    /// </summary>
+    public async Task<bool> IsFileMissingAsync() =>
+        FilePath is { } path && !await Task.Run(() => File.Exists(path));
+
+    /// <summary>
     /// Saves one at a time; a crash or full disk can't leave the file half written (<see cref="SafeFileWriter"/>).
     /// With <paramref name="confirmOverwrite"/>, saving over this document's own file first checks
     /// whether another program changed it: if so, the changed-on-disk bar opens and the save goes

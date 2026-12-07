@@ -737,16 +737,82 @@ public static class SelfTest
             App.Settings.AutoSave = false;
             File.SetAttributes(theirsPath, FileAttributes.Normal);
         }
-        await window.CloseDocumentAsync(doc);
+
+        await CheckCloseDeletedFileAsync(window, folder, doc, theirsPath, check);
+    }
+
+    /// <summary>
+    /// A tab whose file was deleted on disk holds the only copy of its text: closing it, or the
+    /// window, asks first even with nothing unsaved, and before the watcher has seen the deletion.
+    /// A clean tab whose file is still there closes without asking. Closes <paramref name="doc"/>.
+    /// </summary>
+    private static async Task CheckCloseDeletedFileAsync(MainWindow window, string folder, DocumentView doc, string path, Action<string, bool, string> check)
+    {
+        var root = window.Content.XamlRoot;
+        var keptPath = Path.Combine(folder, "kept.md");
+        await File.WriteAllTextAsync(keptPath, "# Kept\n");
+        var kept = (await window.OpenFileAsync(keptPath))!;
+        var expected = doc.GetText();
+        window.SuppressDialogs = false;
+        try
+        {
+            var closingKept = window.CloseDocumentAsync(kept);
+            var quiet = await WaitUntil(() => closingKept.IsCompleted, TimeSpan.FromSeconds(3));
+            if (!quiet) OpenDialog(root)?.Hide();
+            check("a clean tab whose file is still there closes without asking", quiet && await closingKept && kept.IsClosed, $"quiet={quiet}");
+
+            File.Delete(path);
+            var closingWindow = window.CloseWindowAsync();
+            // Other tabs with unsaved changes come first: "Don't save" moves on to the next (it closes nothing yet).
+            var questions = new List<string>();
+            var askedWindow = false;
+            ContentDialog? answered = null; // Still in the tree while it closes.
+            var deadline = DateTime.UtcNow.AddSeconds(8);
+            while (!closingWindow.IsCompleted && DateTime.UtcNow < deadline)
+            {
+                if (OpenDialog(root) is { Content: string question } prompt && prompt != answered)
+                {
+                    if (question.Contains(doc.DisplayName, StringComparison.Ordinal) && question.Contains("deleted", StringComparison.Ordinal))
+                    {
+                        askedWindow = true;
+                        prompt.Hide(); // Cancel.
+                        answered = prompt;
+                    }
+                    else if (AcceptDialog(prompt, "SecondaryButton"))
+                    {
+                        questions.Add(question);
+                        answered = prompt;
+                    }
+                }
+                await Task.Delay(100);
+            }
+            await closingWindow;
+            check("closing the window asks about a clean tab whose file was just deleted, and canceling keeps it open",
+                askedWindow && !doc.IsDirty && !doc.IsClosed && window.Documents.Contains(doc),
+                $"asked={askedWindow} dirty={doc.IsDirty} closed={doc.IsClosed} before: {string.Join(" | ", questions)}");
+
+            var closingTab = window.CloseDocumentAsync(doc);
+            var askedTab = await WaitUntil(() => OpenDialog(root) is { Content: string s } d && s.Contains("deleted", StringComparison.Ordinal) && AcceptDialog(d), TimeSpan.FromSeconds(5));
+            var closed = await closingTab;
+            var text = File.Exists(path) ? await File.ReadAllTextAsync(path) : null;
+            check("closing a tab whose file was deleted asks, and Save creates the file again",
+                askedTab && closed && doc.IsClosed && text == expected, $"asked={askedTab} closed={closed} {Escape(text ?? "no file")}");
+        }
+        finally
+        {
+            OpenDialog(root)?.Hide();
+            window.SuppressDialogs = true;
+        }
+        if (!doc.IsClosed) await window.CloseDocumentAsync(doc);
     }
 
     private static ContentDialog? OpenDialog(XamlRoot root) => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
         .Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
 
-    /// <summary>Presses a dialog's primary button, as a click would. Returns false if the button isn't shown yet.</summary>
-    private static bool AcceptDialog(ContentDialog dialog)
+    /// <summary>Presses a dialog's primary button (or <paramref name="buttonName"/>), as a click would. Returns false if the button isn't shown yet.</summary>
+    private static bool AcceptDialog(ContentDialog dialog, string buttonName = "PrimaryButton")
     {
-        if (FindDescendant<Button>(dialog, "PrimaryButton") is not { IsEnabled: true } button) return false;
+        if (FindDescendant<Button>(dialog, buttonName) is not { IsEnabled: true } button) return false;
         if (new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button)
             .GetPattern(Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke) is not Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider invoke) return false;
         invoke.Invoke();
