@@ -12,20 +12,22 @@ namespace Markdowny.Editor;
 /// </summary>
 internal sealed class MarkdownHighlightRule(TextControlBox editor) : IHighlightRule
 {
+    // Text is ink, Markdown's own marks recede, and headings carry the brand indigo. Links are teal
+    // so they don't read as headings. KindOf maps a light color back to the first kind listed with it.
     private static readonly Dictionary<MarkdownTokenKind, (Color Light, Color Dark)> Colors = new()
     {
-        [MarkdownTokenKind.Text] = (Hex(0x323232), Hex(0xFFFFFF)),
-        [MarkdownTokenKind.Syntax] = (Hex(0x8C959F), Hex(0x7D8590)),
-        [MarkdownTokenKind.Heading] = (Hex(0x0B57D0), Hex(0x7CACF8)),
-        [MarkdownTokenKind.ListMarker] = (Hex(0xBC4C00), Hex(0xFFA657)),
-        [MarkdownTokenKind.Quote] = (Hex(0x57606A), Hex(0x9DA7B3)),
-        [MarkdownTokenKind.Code] = (Hex(0x116329), Hex(0x7EE787)),
-        [MarkdownTokenKind.Link] = (Hex(0x0969DA), Hex(0x58A6FF)),
-        [MarkdownTokenKind.Url] = (Hex(0x6E7781), Hex(0x8B949E)),
-        [MarkdownTokenKind.Html] = (Hex(0x8250DF), Hex(0xD2A8FF)),
-        [MarkdownTokenKind.Comment] = (Hex(0x6E7781), Hex(0x8B949E)),
-        [MarkdownTokenKind.FrontMatter] = (Hex(0x6E7781), Hex(0x8B949E)),
-        [MarkdownTokenKind.Strikethrough] = (Hex(0x8C959F), Hex(0x7D8590)),
+        [MarkdownTokenKind.Text] = (Hex(0x1F2130), Hex(0xE4E4EE)),
+        [MarkdownTokenKind.Syntax] = (Hex(0x8A8DA8), Hex(0x7E819C)),
+        [MarkdownTokenKind.Heading] = (Hex(0x3D41B8), Hex(0xA9ADFF)),
+        [MarkdownTokenKind.ListMarker] = (Hex(0xB4530F), Hex(0xF0A560)),
+        [MarkdownTokenKind.Quote] = (Hex(0x5B5F7A), Hex(0xA3A6BD)),
+        [MarkdownTokenKind.Code] = (Hex(0x2B6B47), Hex(0x8FD6A8)),
+        [MarkdownTokenKind.Link] = (Hex(0x0E7086), Hex(0x67CFE0)),
+        [MarkdownTokenKind.Url] = (Hex(0x6E7190), Hex(0x8B8EA6)),
+        [MarkdownTokenKind.Html] = (Hex(0x8B3FB0), Hex(0xD7A6F5)),
+        [MarkdownTokenKind.Comment] = (Hex(0x6E7190), Hex(0x8B8EA6)),
+        [MarkdownTokenKind.FrontMatter] = (Hex(0x6E7190), Hex(0x8B8EA6)),
+        [MarkdownTokenKind.Strikethrough] = (Hex(0x8A8DA8), Hex(0x7E819C)),
     };
 
     /// <summary>One shared font style per combination of bold, italic, and underline.</summary>

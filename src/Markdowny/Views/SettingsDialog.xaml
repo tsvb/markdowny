@@ -8,45 +8,146 @@
     DefaultButton="Primary"
     PrimaryButtonText="Save">
 
-    <ScrollViewer MaxHeight="520" Padding="0,0,16,0">
-        <StackPanel MinWidth="380" Spacing="16">
-            <ComboBox x:Name="ThemeBox" Header="App theme" HorizontalAlignment="Stretch">
-                <ComboBoxItem Content="Use Windows setting" Tag="System" />
-                <ComboBoxItem Content="Light" Tag="Light" />
-                <ComboBoxItem Content="Dark" Tag="Dark" />
-            </ComboBox>
+    <ContentDialog.Resources>
+        <!-- A group's name, above its settings. -->
+        <Style x:Key="SectionHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+            <Setter Property="Margin" Value="0,12,0,0" />
+        </Style>
+        <!-- A setting's row: its name (and a line about it) on the left, its control on the right. -->
+        <Style x:Key="RowStyle" TargetType="Grid">
+            <Setter Property="ColumnSpacing" Value="16" />
+            <Setter Property="MinHeight" Value="36" />
+        </Style>
+        <Style TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
+            <Setter Property="Grid.Column" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="RowLabelStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style x:Key="RowDescriptionStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+            <Setter Property="Grid.Row" Value="1" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <!-- The switch without the "On"/"Off" text beside it: the row's name says what it turns on. -->
+        <Style x:Key="RowSwitchStyle" TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
+            <Setter Property="Grid.Column" Value="1" />
+            <Setter Property="Grid.RowSpan" Value="2" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Margin" Value="0,0,-12,0" />
+            <Setter Property="OnContent" Value="" />
+            <Setter Property="OffContent" Value="" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </ContentDialog.Resources>
 
-            <ComboBox x:Name="FontBox" Header="Editor font" HorizontalAlignment="Stretch" IsEditable="True" />
+    <ScrollViewer Padding="0,0,16,0">
+        <StackPanel MaxWidth="440" Padding="0,0,4,0" Spacing="8">
+            <TextBlock Margin="0" Style="{StaticResource SectionHeaderStyle}" Text="Appearance" />
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Theme" />
+                <ComboBox x:Name="ThemeBox" Grid.Column="1" Width="200" AutomationProperties.Name="Theme">
+                    <ComboBoxItem Content="Use Windows setting" Tag="System" />
+                    <ComboBoxItem Content="Light" Tag="Light" />
+                    <ComboBoxItem Content="Dark" Tag="Dark" />
+                </ComboBox>
+            </Grid>
 
-            <NumberBox
-                x:Name="FontSizeBox"
-                Header="Font size"
-                Maximum="48"
-                Minimum="8"
-                SpinButtonPlacementMode="Inline"
-                SmallChange="1" />
-
-            <StackPanel Orientation="Horizontal" Spacing="12">
+            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Editor" />
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Font" />
+                <ComboBox x:Name="FontBox" Grid.Column="1" Width="200" AutomationProperties.Name="Font" IsEditable="True" />
+            </Grid>
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Font size" />
+                <NumberBox
+                    x:Name="FontSizeBox"
+                    Grid.Column="1"
+                    Width="128"
+                    AutomationProperties.Name="Font size"
+                    Maximum="48"
+                    Minimum="8"
+                    SpinButtonPlacementMode="Inline"
+                    SmallChange="1" />
+            </Grid>
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Tab size" />
                 <NumberBox
                     x:Name="TabSizeBox"
-                    Header="Tab size"
+                    Grid.Column="1"
+                    Width="128"
+                    AutomationProperties.Name="Tab size"
                     Maximum="8"
                     Minimum="1"
                     SpinButtonPlacementMode="Inline" />
-                <ToggleSwitch x:Name="SpacesSwitch" Header="Indent with spaces" />
-            </StackPanel>
+            </Grid>
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Indent with spaces" />
+                <ToggleSwitch x:Name="SpacesSwitch" AutomationProperties.Name="Indent with spaces" Style="{StaticResource RowSwitchStyle}" />
+            </Grid>
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Highlight the current line" />
+                <ToggleSwitch x:Name="HighlightLineSwitch" AutomationProperties.Name="Highlight the current line" Style="{StaticResource RowSwitchStyle}" />
+            </Grid>
 
-            <ToggleSwitch x:Name="HighlightLineSwitch" Header="Highlight the current line" />
-            <ToggleSwitch x:Name="AutoSaveSwitch" Header="Save files automatically (after a pause in typing and when switching away)" />
-            <ToggleSwitch x:Name="RemoteImagesSwitch" Header="Show images from the web in the preview" />
-            <TextBlock
-                Margin="0,-12,0,0"
-                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                Style="{StaticResource CaptionTextBlockStyle}"
-                Text="Loading a web image tells its server that the document was opened, and from where."
-                TextWrapping="Wrap" />
+            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Saving" />
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Save files automatically" />
+                <TextBlock Style="{StaticResource RowDescriptionStyle}" Text="After a pause in typing, and when you switch to another app." />
+                <ToggleSwitch x:Name="AutoSaveSwitch" AutomationProperties.Name="Save files automatically" Style="{StaticResource RowSwitchStyle}" />
+            </Grid>
+
+            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Preview" />
+            <Grid Style="{StaticResource RowStyle}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Style="{StaticResource RowLabelStyle}" Text="Show images from the web" />
+                <TextBlock Style="{StaticResource RowDescriptionStyle}" Text="Loading a web image tells its server that the document was opened, and from where." />
+                <ToggleSwitch x:Name="RemoteImagesSwitch" AutomationProperties.Name="Show images from the web" Style="{StaticResource RowSwitchStyle}" />
+            </Grid>
 
             <TextBlock
+                Margin="0,16,0,0"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 Style="{StaticResource CaptionTextBlockStyle}"
                 Text="Outline, preview, word wrap, line numbers and other view options are in the View menu."

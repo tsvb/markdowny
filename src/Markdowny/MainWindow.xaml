@@ -133,10 +133,17 @@
         <Grid
             x:Name="StatusBar"
             Grid.Row="3"
-            Padding="12,2"
+            Padding="12,3"
             ColumnSpacing="16"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
             BorderThickness="0,1,0,0">
+            <!-- Status text stays quieter than the document; warnings keep their own color. -->
+            <Grid.Resources>
+                <Style TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+                    <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Setter Property="VerticalAlignment" Value="Center" />
+                </Style>
+            </Grid.Resources>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <!-- The word count gives way first in a narrow window. -->
@@ -145,8 +152,8 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="PositionText" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-            <TextBlock x:Name="StatsText" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            <TextBlock x:Name="PositionText" />
+            <TextBlock x:Name="StatsText" Grid.Column="1" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
             <!-- Shown while the active document's last auto-save failed; hovering or clicking says why. -->
             <Button
                 x:Name="AutoSaveIndicator"
@@ -163,11 +170,11 @@
                 </StackPanel>
                 <Button.Flyout>
                     <Flyout>
-                        <TextBlock x:Name="AutoSaveReasonText" MaxWidth="320" TextWrapping="Wrap" />
+                        <TextBlock x:Name="AutoSaveReasonText" MaxWidth="320" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" />
                     </Flyout>
                 </Button.Flyout>
             </Button>
-            <DropDownButton x:Name="LineEndingButton" Grid.Column="3" Padding="6,0" FontSize="12" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Line endings">
+            <DropDownButton x:Name="LineEndingButton" Grid.Column="3" Padding="6,0" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="Line endings">
                 <DropDownButton.Flyout>
                     <MenuFlyout>
                         <MenuFlyoutItem Click="LineEnding_Click" Tag="LF" Text="LF (Unix, macOS, git)" />
@@ -175,7 +182,7 @@
                     </MenuFlyout>
                 </DropDownButton.Flyout>
             </DropDownButton>
-            <TextBlock x:Name="EncodingText" Grid.Column="4" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+            <TextBlock x:Name="EncodingText" Grid.Column="4" />
         </Grid>
     </Grid>
 </Window>

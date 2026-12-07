@@ -113,7 +113,11 @@ public sealed class PreviewHost
     public event EventHandler? NeedsRender;
 
     public static Task<CoreWebView2Environment> GetEnvironmentAsync() =>
-        s_environment ??= CoreWebView2Environment.CreateWithOptionsAsync(null, UserDataFolder, new CoreWebView2EnvironmentOptions()).AsTask();
+        s_environment ??= CoreWebView2Environment.CreateWithOptionsAsync(null, UserDataFolder, new CoreWebView2EnvironmentOptions
+        {
+            // Windows 11's thin scroll bars, like the editor's, instead of the web's classic ones.
+            ScrollBarStyle = CoreWebView2ScrollbarStyle.FluentOverlay,
+        }).AsTask();
 
     public static string Css => s_css ??= LoadCss();
 
@@ -149,7 +153,9 @@ public sealed class PreviewHost
 
     private Session StartSession()
     {
-        var view = new WebView2();
+        // Not white: in dark mode the preview would flash white while its page loads. The page then
+        // paints the document surface's color itself (see preview.css).
+        var view = new WebView2 { DefaultBackgroundColor = Microsoft.UI.Colors.Transparent };
         _host.Child = view;
         Message = null;
         return new Session(view);

@@ -64,11 +64,8 @@ public sealed partial class MainWindow : Window
     public DocumentView NewDocument()
     {
         var view = new DocumentView(_settings, NextUntitledName());
-        var tab = new TabViewItem
-        {
-            Content = view,
-            IconSource = new SymbolIconSource { Symbol = Symbol.Document },
-        };
+        // No icon: every tab is a Markdown file, so the name alone tells them apart.
+        var tab = new TabViewItem { Content = view };
         view.StateChanged += (_, _) => UpdateTab(tab, view);
         view.StatusChanged += (_, _) =>
         {
