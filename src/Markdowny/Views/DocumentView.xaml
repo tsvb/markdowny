@@ -28,7 +28,7 @@
             Severity="Warning"
             Title="File changed">
             <InfoBar.ActionButton>
-                <Button Click="ReloadFromDisk_Click" Content="Reload" />
+                <Button x:Name="ReloadButton" Click="ReloadFromDisk_Click" Content="Reload" />
             </InfoBar.ActionButton>
         </InfoBar>
 

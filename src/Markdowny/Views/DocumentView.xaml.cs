@@ -29,8 +29,11 @@ public sealed partial class DocumentView : UserControl
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _diskCheckTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly PreviewHost _preview;
-    /// <summary>The changed-on-disk bar's message from the XAML, shown again after a reload that failed replaced it.</summary>
+    /// <summary>The changed-on-disk bar's title and message from the XAML, shown again after a deletion or a failed reload replaced them.</summary>
+    private readonly string _changedOnDiskTitle;
     private readonly string _changedOnDiskMessage;
+    /// <summary>The bar says the file was deleted (see <see cref="ShowDeletedOnDisk"/>).</summary>
+    private bool _showingDeleted;
     private AppSettings _settings;
     private string _savedText = string.Empty;
     private byte[]? _savedHash;
@@ -58,6 +61,7 @@ public sealed partial class DocumentView : UserControl
         UntitledName = untitledName;
         InitializeComponent();
         _preview = new PreviewHost(PreviewView);
+        _changedOnDiskTitle = ChangedOnDiskBar.Title;
         _changedOnDiskMessage = ChangedOnDiskBar.Message;
 
         // A language of our own per editor: the highlight rule reads this editor's lines.
@@ -187,13 +191,27 @@ public sealed partial class DocumentView : UserControl
     /// <summary>The file changed on disk and the user hasn't yet chosen to reload or keep this version.</summary>
     public bool HasDiskConflict => ChangedOnDiskBar.IsOpen;
 
-    /// <summary>Saves one at a time; a crash or full disk can't leave the file half written (<see cref="SafeFileWriter"/>).</summary>
-    public async Task SaveAsync(string path)
+    /// <summary>
+    /// Saves one at a time; a crash or full disk can't leave the file half written (<see cref="SafeFileWriter"/>).
+    /// With <paramref name="confirmOverwrite"/>, saving over this document's own file first checks
+    /// whether another program changed it: if so, the changed-on-disk bar opens and the save goes
+    /// ahead only if <paramref name="confirmOverwrite"/> returns true. Returns false if it doesn't.
+    /// </summary>
+    /// <remarks>The check runs inside the save lock, so a save that is still writing is never taken for another program's change.</remarks>
+    public async Task<bool> SaveAsync(string path, Func<Task<bool>>? confirmOverwrite = null)
     {
         await _saveLock.WaitAsync();
         try
         {
+            if (confirmOverwrite is not null && FilePath is not null
+                && string.Equals(FilePath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)
+                && await GetDiskStateAsync() == DiskState.Changed)
+            {
+                ShowChangedOnDisk();
+                if (!await confirmOverwrite()) return false;
+            }
             await WriteFileAsync(path);
+            return true;
         }
         finally
         {
@@ -215,7 +233,9 @@ public sealed partial class DocumentView : UserControl
         _pendingHash = hash;
         try
         {
-            await SafeFileWriter.WriteAsync(path, bytes);
+            // On a worker thread too: SafeFileWriter's flush to disk and file replace are synchronous,
+            // and slow on a network share.
+            await Task.Run(() => SafeFileWriter.WriteAsync(path, bytes));
         }
         finally
         {
@@ -283,6 +303,7 @@ public sealed partial class DocumentView : UserControl
             _watcher.Changed += OnFileChangedOnDisk;
             _watcher.Created += OnFileChangedOnDisk;
             _watcher.Renamed += OnFileChangedOnDisk;
+            _watcher.Deleted += OnFileChangedOnDisk;
             _watcher.EnableRaisingEvents = true;
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or PlatformNotSupportedException)
@@ -331,7 +352,19 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     public async Task<bool> DiskMatchesSavedAsync()
     {
-        if (FilePath is not { } path || _savedHash is not { } expected) return true;
+        var state = await GetDiskStateAsync();
+        if (state == DiskState.Changed) ShowChangedOnDisk();
+        // Unreadable: being written by someone else, perhaps; auto-save tries at the next pause.
+        return state == DiskState.Unchanged;
+    }
+
+    /// <summary>
+    /// Compares the file on disk with what was last loaded or saved. A file that doesn't exist counts
+    /// as unchanged: saving creates it again.
+    /// </summary>
+    private async Task<DiskState> GetDiskStateAsync()
+    {
+        if (FilePath is not { } path || _savedHash is not { } expected) return DiskState.Unchanged;
         byte[]? onDisk;
         try
         {
@@ -339,11 +372,16 @@ public sealed partial class DocumentView : UserControl
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return false; // Being written by someone else; try at the next pause.
+            return DiskState.Unreadable;
         }
-        if (onDisk is null || onDisk.AsSpan().SequenceEqual(expected)) return true;
-        ShowChangedOnDisk();
-        return false;
+        return onDisk is null || onDisk.AsSpan().SequenceEqual(expected) ? DiskState.Unchanged : DiskState.Changed;
+    }
+
+    private enum DiskState
+    {
+        Unchanged,
+        Changed,
+        Unreadable,
     }
 
     /// <summary>Starts the auto-save pause again, for an auto-save that came while a save was running.</summary>
@@ -383,12 +421,21 @@ public sealed partial class DocumentView : UserControl
 
     private async Task CheckDiskAsync()
     {
-        if (FilePath is null || !File.Exists(FilePath)) return;
+        if (FilePath is null || _closed) return;
         if (IsSaving)
         {
             _diskCheckTimer.Start(); // Our own save is writing; look again once it's done.
             return;
         }
+        // Checked half a second after the last change, so a program that saves by deleting and
+        // writing the file again (or renaming a new file over it) isn't taken for a deletion.
+        if (!File.Exists(FilePath))
+        {
+            ShowDeletedOnDisk();
+            return;
+        }
+        // The file is back (restored, or written again by another program): compare it as usual.
+        if (_showingDeleted) ChangedOnDiskBar.IsOpen = false;
         byte[]? hash;
         try
         {
@@ -426,7 +473,26 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     private void ShowChangedOnDisk(string? problem = null)
     {
+        if (_closed) return;
+        ChangedOnDiskBar.Title = _changedOnDiskTitle;
         ChangedOnDiskBar.Message = problem ?? _changedOnDiskMessage;
+        ReloadButton.Visibility = Visibility.Visible;
+        _showingDeleted = false;
+        ChangedOnDiskBar.IsOpen = true;
+    }
+
+    /// <summary>
+    /// Opens the bar for a file that was deleted or moved: there is nothing to reload. While it is
+    /// open auto-save waits, so a file the user deleted on purpose isn't created again behind their
+    /// back. Saving by hand creates it again, and so does auto-save once the bar is closed.
+    /// </summary>
+    private void ShowDeletedOnDisk()
+    {
+        if (_closed) return;
+        ChangedOnDiskBar.Title = "File deleted";
+        ChangedOnDiskBar.Message = "This file was deleted or moved on disk. Your text is still here: save it to create the file again.";
+        ReloadButton.Visibility = Visibility.Collapsed;
+        _showingDeleted = true;
         ChangedOnDiskBar.IsOpen = true;
     }
 
@@ -461,7 +527,12 @@ public sealed partial class DocumentView : UserControl
     internal async Task ReloadFromDiskAsync()
     {
         ChangedOnDiskBar.IsOpen = false;
-        if (await ReloadKeepingPositionAsync() is { } error && !_closed)
+        var error = await ReloadKeepingPositionAsync();
+        if (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            ShowDeletedOnDisk();
+        }
+        else if (error is not null)
         {
             ShowChangedOnDisk($"Couldn't reload the file, so your version is still here. {error.Message}");
         }
@@ -469,6 +540,12 @@ public sealed partial class DocumentView : UserControl
 
     /// <summary>What the changed-on-disk bar says (used by the self-test).</summary>
     internal string ChangedOnDiskMessage => ChangedOnDiskBar.Message;
+
+    /// <summary>
+    /// Why the last auto-save didn't save, for the status bar; null after any save that succeeded.
+    /// Set by the window, which runs auto-save.
+    /// </summary>
+    public string? AutoSaveProblem { get; set; }
 
     // ---------- Settings ----------
 
@@ -668,14 +745,14 @@ public sealed partial class DocumentView : UserControl
         LastAnalysisUiTime = uiTime + stopwatch.Elapsed;
     }
 
-    /// <summary>
-    /// The pause in typing before analysis: 350 ms, and longer for documents over 500,000
-    /// characters (up to 1 second), so long documents aren't re-rendered at every short pause.
-    /// </summary>
     /// <summary>Timestamps of the last analysis, for the self-test's timings.</summary>
     internal long AnalysisStartedAt { get; private set; }
     internal long AnalysisWorkerDoneAt { get; private set; }
 
+    /// <summary>
+    /// The pause in typing before analysis: 350 ms, and longer for documents over 500,000
+    /// characters (up to 1 second), so long documents aren't re-rendered at every short pause.
+    /// </summary>
     internal static TimeSpan AnalysisDelayFor(int length) =>
         TimeSpan.FromMilliseconds(Math.Min(1000, 350 + (Math.Max(0, length - 500_000) / 4000)));
 

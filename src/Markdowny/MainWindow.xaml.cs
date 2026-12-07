@@ -27,6 +27,8 @@ public sealed partial class MainWindow : Window
     /// <summary>WinUI shows one ContentDialog at a time; dialogs asked for meanwhile wait their turn (see <see cref="ShowDialogAsync"/>).</summary>
     private readonly SemaphoreSlim _dialogTurn = new(1, 1);
     private ContentDialog? _openDialog;
+    /// <summary>Files being opened now, by full path (see <see cref="OpenFileAsync"/>).</summary>
+    private readonly Dictionary<string, Task<DocumentView?>> _opening = new(StringComparer.OrdinalIgnoreCase);
 
     public MainWindow(AppSettings settings)
     {
@@ -110,14 +112,25 @@ public sealed partial class MainWindow : Window
             return null;
         }
 
-        var existing = Tabs.TabItems.OfType<TabViewItem>()
-            .FirstOrDefault(t => string.Equals(((DocumentView)t.Content).FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
+        if (SelectOpenTab(fullPath) is { } open) return open;
+        // Already being opened (the same file dropped twice, or a recent file clicked twice in a
+        // row): its tab has no file path until the file is read, so wait for that open instead.
+        if (_opening.TryGetValue(fullPath, out var pending)) return await pending;
+        var opening = OpenInTabAsync(fullPath);
+        _opening[fullPath] = opening;
+        try
         {
-            Tabs.SelectedItem = existing;
-            return (DocumentView)existing.Content;
+            return await opening;
         }
+        finally
+        {
+            _opening.Remove(fullPath);
+        }
+    }
 
+    /// <summary>Asks first if the file looks large or binary, then opens it in a new tab (or the pristine one).</summary>
+    private async Task<DocumentView?> OpenInTabAsync(string fullPath)
+    {
         if (!await ConfirmOpenAsync(fullPath)) return null;
 
         var reused = ActiveDocument is { IsPristine: true } ? ActiveDocument : null;
@@ -135,11 +148,27 @@ public sealed partial class MainWindow : Window
             return null;
         }
 
-        _settings.AddRecentFile(fullPath);
-        App.SaveSettings();
-        RebuildRecentMenu();
+        RecordRecentFile(fullPath);
         UpdateStatus();
         return view;
+    }
+
+    /// <summary>Selects the tab that has this file open, if any, and returns its document.</summary>
+    private DocumentView? SelectOpenTab(string fullPath)
+    {
+        var tab = Tabs.TabItems.OfType<TabViewItem>()
+            .FirstOrDefault(t => string.Equals(((DocumentView)t.Content).FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
+        if (tab is null) return null;
+        Tabs.SelectedItem = tab;
+        return (DocumentView)tab.Content;
+    }
+
+    /// <summary>Puts a file at the top of the recent files; saves the settings only if that changed them.</summary>
+    private void RecordRecentFile(string path)
+    {
+        if (!_settings.AddRecentFile(path)) return;
+        App.SaveSettings();
+        RebuildRecentMenu();
     }
 
     /// <summary>
@@ -155,7 +184,16 @@ public sealed partial class MainWindow : Window
             view.RestartAutoSave();
             return;
         }
-        if (view.HasDiskConflict || !await view.DiskMatchesSavedAsync()) return;
+        if (view.HasDiskConflict) return;
+        if (!await view.DiskMatchesSavedAsync())
+        {
+            // Changed on disk: the bar is open now and asks. Otherwise the file couldn't be read.
+            if (!view.HasDiskConflict)
+            {
+                SetAutoSaveProblem(view, "Auto-save couldn't read the file to check it for changes; another program may have it open. It tries again after your next pause in typing.");
+            }
+            return;
+        }
         // The tab may have been closed, or its changes undone, while the file was being read.
         if (view.IsClosed || !view.IsDirty) return;
         await SaveAsync(view, quiet: true);
@@ -176,38 +214,83 @@ public sealed partial class MainWindow : Window
             var result = await picker.PickSaveFileAsync();
             if (result is null) return false;
             path = result.Path;
+
+            // Two tabs on one file would each save over the other's changes.
+            var other = Documents.FirstOrDefault(d => d != view && string.Equals(d.FilePath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase));
+            if (other is not null)
+            {
+                await ShowMessageAsync("Couldn't save the file",
+                    $"{other.DisplayName} is open in another tab. Close that tab first, or save under another name.");
+                return false;
+            }
         }
 
+        // A save the user starts asks before overwriting changes another program made; auto-save
+        // has already checked (see AutoSaveAsync), and Save as overwrites the file the user picked.
+        Func<Task<bool>>? confirmOverwrite = quiet || saveAs ? null : () => ConfirmOverwriteAsync(view);
         try
         {
             try
             {
-                await view.SaveAsync(path);
+                if (!await view.SaveAsync(path, confirmOverwrite)) return false;
             }
             catch (UnencodableTextException ex) when (!quiet)
             {
                 if (!await ConfirmConvertToUtf8Async(view, ex)) return false;
                 view.ConvertToUtf8();
-                await view.SaveAsync(path);
+                await view.SaveAsync(path); // The disk was checked (and any overwrite confirmed) above.
             }
         }
-        catch (UnencodableTextException)
+        catch (UnencodableTextException ex)
         {
             // Auto-save never changes a file's encoding on its own: the tab stays unsaved, and the
             // next save the user starts (or closing the tab) asks.
+            SetAutoSaveProblem(view, $"{ex.EncodingName} can't store \"{ex.Character}\" and possibly other characters you added. Press Ctrl+S to save the file as UTF-8.");
             return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (!quiet) await ShowMessageAsync("Couldn't save the file", ex.Message);
+            if (quiet)
+            {
+                SetAutoSaveProblem(view, $"{ex.Message} Auto-save tries again after your next pause in typing.");
+            }
+            else
+            {
+                await ShowMessageAsync("Couldn't save the file", ex.Message);
+            }
             return false;
         }
 
-        _settings.AddRecentFile(path);
-        App.SaveSettings();
-        RebuildRecentMenu();
+        view.AutoSaveProblem = null;
+        RecordRecentFile(path);
         UpdateStatus();
         return true;
+    }
+
+    /// <summary>Shows in the status bar why an auto-save didn't save (the tab's dot alone is easy to miss).</summary>
+    private void SetAutoSaveProblem(DocumentView view, string problem)
+    {
+        view.AutoSaveProblem = problem;
+        if (view == ActiveDocument) UpdateStatus();
+    }
+
+    /// <summary>
+    /// Asks whether to overwrite a file another program changed since it was opened or saved.
+    /// Returns false if the user cancels, and when dialogs are suppressed (nothing is overwritten then).
+    /// </summary>
+    private async Task<bool> ConfirmOverwriteAsync(DocumentView view)
+    {
+        if (SuppressDialogs) return false;
+        var dialog = new ContentDialog
+        {
+            Title = "File changed on disk",
+            Content = $"Another program changed {view.DisplayName} since you opened or last saved it. " +
+                "Overwrite it with your version? Their changes will be lost.",
+            PrimaryButtonText = "Overwrite",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        return await ShowDialogAsync(dialog) == ContentDialogResult.Primary;
     }
 
     /// <summary>Closes a document's tab, asking to save unsaved changes. Returns false if cancelled.</summary>
@@ -337,8 +420,9 @@ public sealed partial class MainWindow : Window
     {
         var view = ActiveDocument;
         if (view is null) return;
+        // The taskbar shows Title: it carries the unsaved-changes dot too.
         var name = view.IsDirty ? $"{view.DisplayName} •" : view.DisplayName;
-        Title = $"{view.DisplayName} - markdowny";
+        Title = $"{name} - markdowny";
         AppTitleBar.Subtitle = name;
     }
 
@@ -356,6 +440,13 @@ public sealed partial class MainWindow : Window
             ? $"This file has mixed line endings. Saving it will use {view.LineEnding} on every line."
             : "Line endings");
         EncodingText.Text = view.Format.EncodingName;
+        // Only while there is something unsaved: undoing back to the saved text leaves nothing to save.
+        var problem = view.IsDirty ? view.AutoSaveProblem : null;
+        var reason = problem is null ? null : $"Auto-save didn't save this file. {problem}";
+        AutoSaveIndicator.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
+        ToolTipService.SetToolTip(AutoSaveIndicator, reason);
+        AutoSaveReasonText.Text = reason ?? string.Empty;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(AutoSaveIndicator, reason ?? string.Empty);
     }
 
     private void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
