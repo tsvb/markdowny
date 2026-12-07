@@ -1,73 +1,121 @@
+/* The preview and exported pages. In the app (html.in-app) the page takes the color of the
+   document surface the editor sits on (Windows' SolidBackgroundFillColorTertiary), so the two
+   read as one page. */
+
 :root {
   color-scheme: light dark;
-  --fg: #1f2328;
-  --muted: #59636e;
+  --fg: #1f2130;
+  --muted: #5b5f7a;
   --bg: #ffffff;
-  --border: #d1d9e0;
-  --subtle-bg: #f6f8fa;
-  --link: #0969da;
-  --mark: #fff8c5;
+  --rule: #e1e2ec;
+  --code-bg: #efeff6;
+  --link: #4348c9;
+  --accent: #5157e0;
+  --quote-bar: #c9cbf5;
+  --mark: #ffe9a3;
+  --selection: #5157e040;
 }
+html.in-app { --bg: #f9f9f9; }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --fg: #e6edf3;
-    --muted: #9198a1;
-    --bg: #0d1117;
-    --border: #3d444d;
-    --subtle-bg: #151b23;
-    --link: #4493f8;
-    --mark: #bb800926;
+    --fg: #e4e4ee;
+    --muted: #a3a6bd;
+    --bg: #1d1e26;
+    --rule: #3a3b4a;
+    --code-bg: #ffffff0f;
+    --link: #a9adff;
+    --accent: #8f94f5;
+    --quote-bar: #4a4d8f;
+    --mark: #f2b33d4d;
+    --selection: #8f94f555;
   }
+  html.in-app { --bg: #282828; }
 }
 
 html { background: var(--bg); }
 
 body {
   margin: 0;
-  padding: 24px 32px 48px;
+  padding: 28px 36px 64px;
   color: var(--fg);
   background: var(--bg);
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-size: 15px;
-  line-height: 1.6;
-  word-wrap: break-word;
+  line-height: 1.65;
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
 }
 
-.markdown-body { max-width: 860px; margin: 0 auto; }
+::selection { background: var(--selection); }
+
+/* About 75 characters a line: long lines are hard to follow back to the next one. */
+.markdown-body { max-width: 42em; margin: 0 auto; }
 .markdown-body > :first-child { margin-top: 0; }
 
-h1, h2, h3, h4, h5, h6 { margin: 1.5em 0 0.6em; font-weight: 600; line-height: 1.25; }
-h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
-h2 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
-h3 { font-size: 1.25em; }
+/* Headings use the display cut of Segoe UI Variable, drawn for large sizes, and tighten as they grow. */
+h1, h2, h3, h4, h5, h6 {
+  margin: 1.6em 0 0.5em;
+  font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+h1 { font-size: 2em; letter-spacing: -0.02em; margin-top: 1.2em; }
+h2 { font-size: 1.5em; letter-spacing: -0.01em; padding-bottom: 0.3em; border-bottom: 1px solid var(--rule); }
+h3 { font-size: 1.2em; }
 h4 { font-size: 1em; }
-h5 { font-size: 0.875em; }
-h6 { font-size: 0.85em; color: var(--muted); }
+h5 { font-size: 0.9em; }
+h6 { font-size: 0.9em; font-weight: 600; color: var(--muted); }
 
-p, blockquote, ul, ol, dl, table, pre, details { margin: 0 0 16px; }
-a { color: var(--link); text-decoration: none; }
-a:hover { text-decoration: underline; }
-hr { height: 0.25em; margin: 24px 0; border: 0; background: var(--border); }
-img { max-width: 100%; }
-mark { background: var(--mark); color: inherit; }
+p, blockquote, ul, ol, dl, table, pre, details { margin: 0 0 1em; }
+p { text-wrap: pretty; }
 
-blockquote { padding: 0 1em; color: var(--muted); border-left: 0.25em solid var(--border); }
+a {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link) 35%, transparent);
+  text-underline-offset: 0.18em;
+}
+a:hover { text-decoration-color: currentColor; }
 
-ul, ol { padding-left: 2em; }
+hr { height: 1px; margin: 2em 0; border: 0; background: var(--rule); }
+img { max-width: 100%; border-radius: 4px; }
+mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 0.1em; }
+
+blockquote { margin-left: 0; padding: 0.1em 0 0.1em 1em; color: var(--muted); border-left: 3px solid var(--quote-bar); }
+
+ul, ol { padding-left: 1.75em; }
 li + li { margin-top: 0.25em; }
-li > p { margin-top: 16px; }
+li > p { margin-top: 1em; }
+li::marker { color: var(--muted); }
 .contains-task-list { list-style: none; padding-left: 1.2em; }
-.task-list-item input { margin: 0 0.4em 0 -1.2em; vertical-align: middle; }
+.task-list-item input { margin: 0 0.45em 0 -1.25em; vertical-align: -0.1em; accent-color: var(--accent); }
 
 code, kbd, pre { font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.875em; }
-code { padding: 0.2em 0.4em; border-radius: 6px; background: var(--subtle-bg); }
-pre { padding: 16px; overflow: auto; line-height: 1.45; border-radius: 6px; background: var(--subtle-bg); }
+code { padding: 0.15em 0.35em; border-radius: 4px; background: var(--code-bg); }
+pre { padding: 14px 16px; overflow: auto; line-height: 1.5; border-radius: 8px; background: var(--code-bg); }
 pre code { padding: 0; background: transparent; font-size: 1em; }
+kbd {
+  padding: 0.1em 0.4em;
+  border: 1px solid var(--rule);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-size: 0.8em;
+}
 
-table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow: auto; }
-th, td { padding: 6px 13px; border: 1px solid var(--border); }
-th { font-weight: 600; }
-tr:nth-child(2n) { background: var(--subtle-bg); }
+/* Tables are ruled between rows only: the columns line up without a grid around every cell. */
+table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow: auto; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--rule); text-align: left; }
+th:last-child, td:last-child { padding-right: 0; }
+th { font-weight: 600; border-bottom-color: color-mix(in srgb, var(--fg) 30%, transparent); }
 
-.footnotes { font-size: 0.875em; color: var(--muted); border-top: 1px solid var(--border); margin-top: 32px; }
+/* Markdig starts the footnotes with an <hr>, which is their rule. */
+.footnotes { font-size: 0.875em; color: var(--muted); margin-top: 2.5em; }
+
+/* A narrow preview pane keeps more of its width for text, and headings that fit it. */
+@media (max-width: 480px) {
+  body { padding: 16px 16px 48px; }
+  h1 { font-size: 1.6em; }
+  h2 { font-size: 1.3em; }
+}

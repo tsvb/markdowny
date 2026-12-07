@@ -20,7 +20,8 @@ using Windows.UI.Core;
 namespace Markdowny.Views;
 
 /// <summary>A row in the outline pane.</summary>
-public sealed record OutlineRow(string Title, int Line, Thickness Indent, Windows.UI.Text.FontWeight Weight);
+/// <param name="Opacity">Headings below the top two levels are dimmer, so the document's main sections stand out.</param>
+public sealed record OutlineRow(string Title, int Line, Thickness Indent, Windows.UI.Text.FontWeight Weight, double Opacity);
 
 /// <summary>One open document: the editor plus its optional outline, preview, and find bar.</summary>
 public sealed partial class DocumentView : UserControl
@@ -76,6 +77,11 @@ public sealed partial class DocumentView : UserControl
             AutoPairingPair = [new("*"), new("_"), new("`"), new("~"), new("\""), new("(", ")"), new("[", "]")],
         };
         Editor.EnableSyntaxHighlighting = true;
+        ApplyEditorPalette();
+        // Windows switching between light and dark, or into high contrast, while the app follows it.
+        ActualThemeChanged += (_, _) => ApplyEditorPalette();
+        // Loading a file raises StateChanged rather than TextChanged.
+        StateChanged += (_, _) => UpdateEmptyHint();
         // The highlight rule marks URLs; the editor's own link underline would also take trailing punctuation.
         Editor.HighlightLinks = false;
         Editor.DoAutoPairing = true;
@@ -601,7 +607,18 @@ public sealed partial class DocumentView : UserControl
         RequestedTheme = theme;
         Editor.RequestedTheme = theme;
         _preview.SetColorScheme(theme);
+        ApplyEditorPalette();
     }
+
+    private void UpdateEmptyHint()
+    {
+        var empty = Editor.NumberOfLines == 1 && Editor.GetLineText(0).Length == 0;
+        EmptyHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Colors the editor for the theme it shows (with "Use Windows setting", the one Windows uses).</summary>
+    private void ApplyEditorPalette() =>
+        EditorPalette.Apply(Editor, ActualTheme, new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast);
 
     /// <summary>Shows rendered Markdown in the preview; if the preview fails, it says so in its place (see <see cref="PreviewHost.RenderAsync"/>).</summary>
     private Task RefreshPreviewAsync(RenderedHtml html)
@@ -664,6 +681,7 @@ public sealed partial class DocumentView : UserControl
 
     private void OnTextChanged()
     {
+        UpdateEmptyHint();
         _textVersion++;
         _analysis?.Cancel();
         IsDirty = true;
@@ -805,7 +823,8 @@ public sealed partial class DocumentView : UserControl
                 h.Title.Length == 0 ? "(untitled)" : h.Title,
                 h.Line,
                 new Thickness(4 + ((h.Level - minLevel) * 14), 0, 0, 0),
-                h.Level == minLevel ? FontWeights.SemiBold : FontWeights.Normal))
+                h.Level == minLevel ? FontWeights.SemiBold : FontWeights.Normal,
+                h.Level - minLevel >= 2 ? 0.72 : 1))
             .ToList();
     }
 

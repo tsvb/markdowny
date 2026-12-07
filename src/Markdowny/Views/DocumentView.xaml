@@ -6,7 +6,8 @@
     xmlns:tcb="using:TextControlBoxNS"
     xmlns:views="using:Markdowny.Views">
 
-    <Grid x:Name="Root">
+    <!-- One surface for the outline, editor, and preview: the selected tab's color, so the tab and its document read as one piece. -->
+    <Grid x:Name="Root" Background="{ThemeResource TabViewItemHeaderBackgroundSelected}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -37,11 +38,10 @@
             x:Name="FindBar"
             Grid.Row="1"
             Grid.ColumnSpan="3"
-            Padding="8,6"
-            ColumnSpacing="6"
+            Padding="12,8"
+            ColumnSpacing="4"
             RowSpacing="6"
-            Background="{ThemeResource LayerFillColorDefaultBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
             BorderThickness="0,0,0,1"
             Visibility="Collapsed">
             <Grid.ColumnDefinitions>
@@ -58,25 +58,43 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition x:Name="ReplaceRow" Height="Auto" />
             </Grid.RowDefinitions>
+            <Grid.Resources>
+                <!-- Every button in the bar is the same square, quiet until hovered. -->
+                <Style x:Key="FindButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                    <Setter Property="Width" Value="32" />
+                    <Setter Property="Height" Value="32" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="BorderThickness" Value="0" />
+                </Style>
+                <Style x:Key="FindToggleStyle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+                    <Setter Property="Width" Value="32" />
+                    <Setter Property="Height" Value="32" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="FontSize" Value="13" />
+                    <Setter Property="Background" Value="Transparent" />
+                    <Setter Property="BorderThickness" Value="0" />
+                </Style>
+            </Grid.Resources>
 
             <TextBox x:Name="FindBox" PlaceholderText="Find" KeyDown="FindBox_KeyDown" TextChanged="FindBox_TextChanged" />
-            <ToggleButton x:Name="MatchCaseToggle" Grid.Column="1" Content="Aa" Click="FindOptions_Click" ToolTipService.ToolTip="Match case" />
-            <ToggleButton x:Name="WholeWordToggle" Grid.Column="2" Click="FindOptions_Click" ToolTipService.ToolTip="Whole word">
+            <ToggleButton x:Name="MatchCaseToggle" Grid.Column="1" Margin="4,0,0,0" Content="Aa" Click="FindOptions_Click" Style="{StaticResource FindToggleStyle}" AutomationProperties.Name="Match case" ToolTipService.ToolTip="Match case" />
+            <ToggleButton x:Name="WholeWordToggle" Grid.Column="2" Click="FindOptions_Click" Style="{StaticResource FindToggleStyle}" AutomationProperties.Name="Whole word" ToolTipService.ToolTip="Whole word">
                 <TextBlock Text="ab" TextDecorations="Underline" />
             </ToggleButton>
-            <Button Grid.Column="3" Click="FindPrevious_Click" ToolTipService.ToolTip="Previous match (Shift+F3)">
+            <Button Grid.Column="3" Click="FindPrevious_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Previous match" ToolTipService.ToolTip="Previous match (Shift+F3)">
                 <FontIcon FontSize="14" Glyph="&#xE70E;" />
             </Button>
-            <Button Grid.Column="4" Click="FindNext_Click" ToolTipService.ToolTip="Next match (F3)">
+            <Button Grid.Column="4" Click="FindNext_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Next match" ToolTipService.ToolTip="Next match (F3)">
                 <FontIcon FontSize="14" Glyph="&#xE70D;" />
             </Button>
-            <TextBlock x:Name="FindStatus" Grid.Column="5" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <Button Grid.Column="7" Click="CloseFind_Click" ToolTipService.ToolTip="Close (Esc)">
+            <TextBlock x:Name="FindStatus" Grid.Column="5" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <Button Grid.Column="7" Click="CloseFind_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Close find" ToolTipService.ToolTip="Close (Esc)">
                 <FontIcon FontSize="12" Glyph="&#xE711;" />
             </Button>
 
             <TextBox x:Name="ReplaceBox" Grid.Row="1" PlaceholderText="Replace" KeyDown="ReplaceBox_KeyDown" />
-            <StackPanel x:Name="ReplaceButtons" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="5" Orientation="Horizontal" Spacing="6">
+            <StackPanel x:Name="ReplaceButtons" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="5" Margin="4,0,0,0" Orientation="Horizontal" Spacing="6">
                 <Button Click="ReplaceNext_Click" Content="Replace" />
                 <Button Click="ReplaceAll_Click" Content="Replace all" />
             </StackPanel>
@@ -86,18 +104,25 @@
         <ListView
             x:Name="OutlineList"
             Grid.Row="2"
-            Padding="0,8"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Padding="4,12"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
             BorderThickness="0,0,1,0"
             IsItemClickEnabled="True"
             ItemClick="OutlineList_ItemClick"
             SelectionMode="None">
             <ListView.Header>
-                <TextBlock Margin="16,0,0,8" Style="{StaticResource BodyStrongTextBlockStyle}" Text="Outline" />
+                <TextBlock Margin="12,0,0,6" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" Text="Outline" />
             </ListView.Header>
+            <ListView.ItemContainerStyle>
+                <!-- Compact rows: an outline is scanned, so more of it fits without scrolling. -->
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="MinHeight" Value="30" />
+                    <Setter Property="Padding" Value="12,0,8,0" />
+                </Style>
+            </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="views:OutlineRow">
-                    <TextBlock Margin="{x:Bind Indent}" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" FontWeight="{x:Bind Weight}" ToolTipService.ToolTip="{x:Bind Title}" />
+                    <TextBlock Margin="{x:Bind Indent}" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" FontWeight="{x:Bind Weight}" Opacity="{x:Bind Opacity}" ToolTipService.ToolTip="{x:Bind Title}" />
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
@@ -105,6 +130,17 @@
         <!-- Editor -->
         <Grid x:Name="EditorHost" Grid.Row="2" Grid.Column="1">
             <tcb:TextControlBox x:Name="Editor" HorizontalAlignment="Stretch" />
+            <!-- While the document is empty: what to do with it. Clicks go through to the editor. -->
+            <TextBlock
+                x:Name="EmptyHint"
+                Margin="24,0,24,96"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                IsHitTestVisible="False"
+                Text="Start writing, or press Ctrl+O to open a file."
+                TextAlignment="Center"
+                TextWrapping="Wrap" />
         </Grid>
 
         <!-- Preview: PreviewHost puts its WebView2 here, or a message if the preview can't be shown. -->
@@ -112,7 +148,7 @@
             x:Name="PreviewBorder"
             Grid.Row="2"
             Grid.Column="2"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
             BorderThickness="1,0,0,0"
             Visibility="Collapsed" />
     </Grid>

@@ -183,7 +183,10 @@ public static class MarkdownRenderer
     public static string BuildPage(string bodyHtml, string title, string css, string? baseHref = null, bool forExport = false, bool allowRemoteImages = true)
     {
         var sb = new StringBuilder();
-        sb.Append("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
+        // The app's own preview page is marked, so its stylesheet can match the app's document surface;
+        // an exported page keeps a background of its own.
+        sb.Append(forExport ? "<!DOCTYPE html>\n<html>\n" : "<!DOCTYPE html>\n<html class=\"in-app\">\n");
+        sb.Append("<head>\n<meta charset=\"utf-8\">\n");
         sb.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
         sb.Append("<meta http-equiv=\"Content-Security-Policy\" content=\"").Append(ContentSecurityPolicy(forExport, allowRemoteImages)).Append("\">\n");
         if (baseHref is not null) sb.Append("<base href=\"").Append(WebUtility.HtmlEncode(baseHref)).Append("\">\n");
