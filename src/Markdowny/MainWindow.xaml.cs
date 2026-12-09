@@ -51,6 +51,10 @@ public sealed partial class MainWindow : Window
         RebuildRecentMenu();
     }
 
+    /// <summary>Shows <paramref name="view"/>'s tab (used by the self-test).</summary>
+    internal void Select(DocumentView view) =>
+        Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => t.Content == view) ?? Tabs.SelectedItem;
+
     public IEnumerable<DocumentView> Documents => Tabs.TabItems.OfType<TabViewItem>().Select(t => (DocumentView)t.Content);
 
     public DocumentView? ActiveDocument => (Tabs.SelectedItem as TabViewItem)?.Content as DocumentView;
@@ -751,8 +755,26 @@ public sealed partial class MainWindow : Window
         var action = Shortcut(ctrl, shift, alt, e.Key);
         if (action is null) return;
         e.Handled = true;
+        // A key pressed in the preview's WebView2 can reach the window twice: as the WebView2
+        // forwards it, and as the window's own input. One press runs its shortcut once; a key
+        // held down still repeats (WasKeyDown).
+        if (!e.KeyStatus.WasKeyDown)
+        {
+            var now = Environment.TickCount64;
+            if (e.Key == _lastShortcutKey && now - _lastShortcutTime < DuplicateKeyWindowMs) return;
+            (_lastShortcutKey, _lastShortcutTime) = (e.Key, now);
+        }
+        ShortcutsRun++;
         action();
     }
+
+    /// <summary>Two presses of one shortcut this close together are one press seen twice (see Root_PreviewKeyDown).</summary>
+    private const long DuplicateKeyWindowMs = 50;
+    private VirtualKey _lastShortcutKey;
+    private long _lastShortcutTime;
+
+    /// <summary>How many keyboard shortcuts have run (used by the self-test).</summary>
+    internal int ShortcutsRun { get; private set; }
 
     private Action? Shortcut(bool ctrl, bool shift, bool alt, VirtualKey key)
     {

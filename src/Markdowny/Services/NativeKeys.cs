@@ -1,0 +1,77 @@
+using System.Runtime.InteropServices;
+using Windows.System;
+
+namespace Markdowny.Services;
+
+/// <summary>
+/// Presses keys as the keyboard would, through Windows' input queue, so they reach whatever has the
+/// focus, a WebView2's browser process included (used by the self-test).
+/// </summary>
+internal static class NativeKeys
+{
+    private const uint InputKeyboard = 1;
+    private const uint KeyUp = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput
+    {
+        public ushort Vk;
+        public ushort Scan;
+        public uint Flags;
+        public uint Time;
+        public nint ExtraInfo;
+    }
+
+    // MOUSEINPUT is the union's largest member: it sets the size SendInput checks.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput
+    {
+        public int Dx;
+        public int Dy;
+        public uint MouseData;
+        public uint Flags;
+        public uint Time;
+        public nint ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyboardInput Keyboard;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input
+    {
+        public uint Type;
+        public InputUnion Data;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint count, Input[] inputs, int size);
+
+    [DllImport("user32.dll")]
+    public static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(nint window);
+
+    /// <summary>Presses <paramref name="key"/> with <paramref name="modifiers"/> held, then lets them all go.</summary>
+    /// <returns>Whether Windows took every key event.</returns>
+    public static bool Press(VirtualKey key, params VirtualKey[] modifiers)
+    {
+        var inputs = new List<Input>();
+        foreach (var m in modifiers) inputs.Add(Make(m, up: false));
+        inputs.Add(Make(key, up: false));
+        inputs.Add(Make(key, up: true));
+        foreach (var m in modifiers.Reverse()) inputs.Add(Make(m, up: true));
+        return SendInput((uint)inputs.Count, [.. inputs], Marshal.SizeOf<Input>()) == inputs.Count;
+    }
+
+    private static Input Make(VirtualKey key, bool up) => new()
+    {
+        Type = InputKeyboard,
+        Data = new InputUnion { Keyboard = new KeyboardInput { Vk = (ushort)key, Flags = up ? KeyUp : 0 } },
+    };
+}
