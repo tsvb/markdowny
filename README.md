@@ -70,6 +70,28 @@ Microsoft Edge WebView2 Runtime, which is part of Windows 11 and installed on al
 Windows 10 PCs; if it's missing, the editor still works and the preview shows a link to
 [install it](https://go.microsoft.com/fwlink/p/?LinkId=2124703).
 
+### Checking a download
+
+Each release lists the SHA-256 checksum of every zip in `SHA256SUMS.txt`. To compare, in PowerShell:
+
+```powershell
+Get-FileHash .\markdowny-1.2.3-win-x64.zip
+```
+
+For releases after v0.1.0, GitHub also keeps its own signed record that each zip was built by this
+repository's release workflow from the tagged commit, so a zip changed after the build won't match
+it. With the [GitHub CLI](https://cli.github.com/):
+
+```powershell
+gh attestation verify .\markdowny-1.2.3-win-x64.zip --repo tsvb/markdowny
+```
+
+Releases signed with a code-signing certificate show the publisher's name when Windows asks before
+running `Markdowny.exe` (Properties > Digital Signatures lists it). Windows SmartScreen may still say
+it "prevented an unrecognized app from starting" for a new release that few people have downloaded
+yet; **More info > Run anyway** starts it. Releases from before signing was set up show "Unknown
+publisher" instead.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |

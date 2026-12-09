@@ -39,3 +39,10 @@ settings on GitHub.
 - Keep each pull request focused on one change and describe how you tested it.
 - `dotnet build` must pass with no warnings (warnings are errors) and all tests must pass.
 - CI runs the unit tests and the UI self-test on Windows.
+
+## Releases
+
+Pushing a tag such as `v1.2.3` runs the Release workflow: it builds and self-tests both platforms,
+signs markdowny's own files if signing is set up ([docs/signing.md](docs/signing.md)), and publishes
+the zips with their checksums and a build provenance attestation. **Actions > Release > Run workflow**
+does a dry run of the same steps without publishing.
