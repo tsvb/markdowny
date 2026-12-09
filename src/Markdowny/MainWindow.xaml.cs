@@ -53,7 +53,7 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Shows <paramref name="view"/>'s tab (used by the self-test).</summary>
     internal void Select(DocumentView view) =>
-        Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => t.Content == view) ?? Tabs.SelectedItem;
+        Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Content, view)) ?? Tabs.SelectedItem;
 
     public IEnumerable<DocumentView> Documents => Tabs.TabItems.OfType<TabViewItem>().Select(t => (DocumentView)t.Content);
 
