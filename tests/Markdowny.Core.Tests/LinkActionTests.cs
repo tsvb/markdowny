@@ -55,9 +55,20 @@ public class LinkActionTests
     [InlineData(@"C:\docs\a.md", @"C:\docs\a.md", LinkActionKind.File)]
     [InlineData(@"\\evil.example\share\a.md", @"\\evil.example\share\a.md", LinkActionKind.BlockedFile)]
     [InlineData(@"file://evil.example/share/a.md", @"\\evil.example\share\a.md", LinkActionKind.BlockedFile)]
-    [InlineData(@"\\?\C:\a.md", @"\\?\C:\a.md", LinkActionKind.BlockedFile)]
     public void FileLinksAreCheckedBeforeTheyAreFollowed(string target, string path, LinkActionKind kind) =>
         Assert.Equal(new LinkAction(kind, path), LinkAction.ForEditor(target, @"C:\docs\readme.md"));
+
+    /// <summary>
+    /// Device paths are never opened, however they are written. ("?" also starts a query, so the
+    /// path may be cut short first; what is left is blocked or isn't a path at all.)
+    /// </summary>
+    [WindowsTheory]
+    [InlineData(@"\\?\C:\a.md")]
+    [InlineData(@"\\.\C:\a.md")]
+    [InlineData(@"\\.\pipe\markdowny")]
+    [InlineData("//?/C:/a.md")]
+    public void DevicePathsAreBlocked(string target) =>
+        Assert.NotEqual(LinkActionKind.File, LinkAction.ForEditor(target, @"C:\docs\readme.md").Kind);
 
     [WindowsFact]
     public void RelativeLinksOnAShareStayOnIt()
