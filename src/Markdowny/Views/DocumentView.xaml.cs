@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Markdowny.Core.Documents;
 using Markdowny.Core.Editing;
@@ -298,7 +297,7 @@ public sealed partial class DocumentView : UserControl
         Format = format;
         // The editor keeps one line ending, so only a file with mixed endings reads back differently.
         _savedText = format.HadMixedLineEndings ? Editor.GetText() : text;
-        _savedHash = SHA256.HashData(bytes);
+        _savedHash = DiskCheck.Hash(bytes);
         _isDirty = false;
         ChangedOnDiskBar.IsOpen = false;
         _preview.SetDocumentPath(FilePath);
@@ -368,7 +367,7 @@ public sealed partial class DocumentView : UserControl
         var (bytes, hash) = await Task.Run(() =>
         {
             var bytes = TextFileCodec.Encode(text, format);
-            return (bytes, SHA256.HashData(bytes));
+            return (bytes, DiskCheck.Hash(bytes));
         });
         _pendingHash = hash;
         try
@@ -519,17 +518,17 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     private async Task<DiskState> GetDiskStateAsync()
     {
-        if (FilePath is not { } path || _savedHash is not { } expected) return DiskState.Unchanged;
+        if (FilePath is not { } path || _savedHash is null) return DiskState.Unchanged;
         byte[]? onDisk;
         try
         {
-            onDisk = await HashOnDiskAsync(path);
+            onDisk = await DiskCheck.HashFileAsync(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return DiskState.Unreadable;
         }
-        return onDisk is null || onDisk.AsSpan().SequenceEqual(expected) ? DiskState.Unchanged : DiskState.Changed;
+        return DiskCheck.MatchesSaved(onDisk, _savedHash) ? DiskState.Unchanged : DiskState.Changed;
     }
 
     private enum DiskState
@@ -546,16 +545,6 @@ public sealed partial class DocumentView : UserControl
         _autoSaveTimer.Start();
     }
 
-    /// <summary>The SHA-256 of the file's contents, or null if it doesn't exist. Reads off the UI thread.</summary>
-    private static Task<byte[]?> HashOnDiskAsync(string path) =>
-        Task.Run(() =>
-        {
-            if (!File.Exists(path)) return null;
-            // Hashed as it is read, so a large file isn't held in memory as one array.
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.SequentialScan);
-            return SHA256.HashData(stream);
-        });
-
     /// <summary>
     /// The user closed the changed-on-disk bar, keeping their version: accept what is on disk now as
     /// known, so auto-save can go on and the bar doesn't come back until the file changes again.
@@ -566,7 +555,7 @@ public sealed partial class DocumentView : UserControl
         if (FilePath is not { } path) return;
         try
         {
-            if (await HashOnDiskAsync(path) is { } onDisk) _savedHash = onDisk;
+            if (await DiskCheck.HashFileAsync(path) is { } onDisk) _savedHash = onDisk;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -576,7 +565,7 @@ public sealed partial class DocumentView : UserControl
 
     private async Task CheckDiskAsync()
     {
-        if (FilePath is null || _closed) return;
+        if (FilePath is not { } path || _closed) return;
         if (IsSaving)
         {
             _diskCheckTimer.Start(); // Our own save is writing; look again once it's done.
@@ -584,48 +573,50 @@ public sealed partial class DocumentView : UserControl
         }
         // Checked half a second after the last change, so a program that saves by deleting and
         // writing the file again (or renaming a new file over it) isn't taken for a deletion.
-        if (!File.Exists(FilePath))
-        {
-            ShowDeletedOnDisk();
-            return;
-        }
+        var exists = File.Exists(path);
         // The file is back (restored, or written again by another program): compare it as usual.
-        if (_showingDeleted) ChangedOnDiskBar.IsOpen = false;
-        byte[]? hash;
-        try
+        if (exists && _showingDeleted) ChangedOnDiskBar.IsOpen = false;
+        byte[]? hash = null;
+        if (exists)
         {
-            hash = await HashOnDiskAsync(FilePath);
-        }
-        catch (IOException)
-        {
-            _diskCheckTimer.Start(); // Still being written; try again shortly.
-            return;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return; // Can't be read now; the next change on disk checks again.
+            try
+            {
+                hash = await DiskCheck.HashFileAsync(path);
+            }
+            catch (IOException)
+            {
+                _diskCheckTimer.Start(); // Still being written; try again shortly.
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return; // Can't be read now; the next change on disk checks again.
+            }
+            if (_closed) return;
         }
 
-        if (hash is null || _closed) return;
-        if (_savedHash is not null && hash.AsSpan().SequenceEqual(_savedHash)) return;
-        if (_pendingHash is not null && hash.AsSpan().SequenceEqual(_pendingHash)) return;
-
-        if (IsDirty)
+        switch (DiskCheck.AfterChange(exists, hash, _savedHash, _pendingHash, IsDirty))
         {
-            ShowChangedOnDisk();
-            return;
-        }
-        var error = await ReloadKeepingPositionAsync();
-        if (error is UndecodableTextException)
-        {
-            // Reading it again won't help: say why the editor still has the old text.
-            ShowChangedOnDisk($"Couldn't reload the file, so the version you had is still here. {error.Message}");
-        }
-        else if (error is IOException and not (FileNotFoundException or DirectoryNotFoundException))
-        {
-            // Another program has the file open (still writing it, for example): try again shortly.
-            // A file that is gone or can't be read leaves the editor as it is.
-            _diskCheckTimer.Start();
+            case DiskResponse.ShowDeleted:
+                ShowDeletedOnDisk();
+                break;
+            case DiskResponse.ShowChanged:
+                ShowChangedOnDisk();
+                break;
+            case DiskResponse.Reload:
+                var error = await ReloadKeepingPositionAsync();
+                switch (DiskCheck.AfterReloadFailed(error))
+                {
+                    case DiskResponse.ShowChanged:
+                        // Reading it again won't help: say why the editor still has the old text.
+                        ShowChangedOnDisk($"Couldn't reload the file, so the version you had is still here. {error!.Message}");
+                        break;
+                    case DiskResponse.CheckAgain:
+                        // Another program has the file open (still writing it, for example): try again shortly.
+                        _diskCheckTimer.Start();
+                        break;
+                }
+                break;
         }
     }
 
@@ -697,13 +688,14 @@ public sealed partial class DocumentView : UserControl
     {
         ChangedOnDiskBar.IsOpen = false;
         var error = await ReloadKeepingPositionAsync();
-        if (error is FileNotFoundException or DirectoryNotFoundException)
+        switch (DiskCheck.AfterReloadClicked(error))
         {
-            ShowDeletedOnDisk();
-        }
-        else if (error is not null)
-        {
-            ShowChangedOnDisk($"Couldn't reload the file, so your version is still here. {error.Message}");
+            case DiskResponse.ShowDeleted:
+                ShowDeletedOnDisk();
+                break;
+            case DiskResponse.ShowChanged:
+                ShowChangedOnDisk($"Couldn't reload the file, so your version is still here. {error!.Message}");
+                break;
         }
     }
 
@@ -1161,55 +1153,24 @@ public sealed partial class DocumentView : UserControl
         var target = MarkdownLinks.FindAt(Editor.GetLineText(position.Line), position.Col);
         if (target is null) return null;
 
-        if (target.StartsWith('#'))
+        var action = LinkAction.ForEditor(target, FilePath);
+        switch (action.Kind)
         {
-            // A heading in this document.
-            _ = GoToHeadingAsync(Uri.UnescapeDataString(target[1..]));
-        }
-        else if (Uri.TryCreate(target, UriKind.Absolute, out var uri) && !uri.IsFile)
-        {
-            ExternalLinks.Open(uri);
-        }
-        else if (LocalPathFor(target, uri) is { } path)
-        {
-            if (PreviewPaths.IsAllowedPath(path, FilePath))
-            {
+            case LinkActionKind.Heading:
+                _ = GoToHeadingAsync(action.Target!);
+                break;
+            case LinkActionKind.Web:
+                ExternalLinks.Open(action.Uri!);
+                break;
+            case LinkActionKind.File:
                 // Markdown files open in a tab; other files are shown in File Explorer, never run.
-                LocalLinkClicked?.Invoke(this, path);
-            }
-            else
-            {
-                BlockedLinkClicked?.Invoke(this, path);
-            }
+                LocalLinkClicked?.Invoke(this, action.Target!);
+                break;
+            case LinkActionKind.BlockedFile:
+                BlockedLinkClicked?.Invoke(this, action.Target!);
+                break;
         }
         return target;
-    }
-
-    /// <summary>
-    /// A file link as a full path: relative links resolve against this document's folder. Whether it
-    /// may be followed is checked separately (see <see cref="PreviewPaths.IsAllowedPath"/>).
-    /// </summary>
-    private string? LocalPathFor(string target, Uri? absolute)
-    {
-        try
-        {
-            string path;
-            if (absolute is { IsFile: true })
-            {
-                path = absolute.LocalPath;
-            }
-            else
-            {
-                var relative = Uri.UnescapeDataString(target.Split('#', '?')[0]).Replace('/', Path.DirectorySeparatorChar);
-                if (relative.Length == 0 || FilePath is null) return null;
-                path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(FilePath)!, relative));
-            }
-            return path;
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return null;
-        }
     }
 
     public void GoToLine(int line)

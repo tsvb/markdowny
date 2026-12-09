@@ -4,7 +4,7 @@ namespace Markdowny.Core.Tests;
 
 public class PreviewPathsTests
 {
-    [Theory]
+    [WindowsTheory]
     [InlineData(@"C:\docs", "https://doc.markdowny/C:/docs/")]
     [InlineData(@"C:\docs\", "https://doc.markdowny/C:/docs/")]
     [InlineData(@"\\server\share\docs", "https://doc.markdowny/UNC/server/share/docs/")]
@@ -12,7 +12,7 @@ public class PreviewPathsTests
     public void BaseHrefMapsTheDocumentFolder(string? folder, string expected) =>
         Assert.Equal(expected, PreviewPaths.BaseHrefFor(folder));
 
-    [Theory]
+    [WindowsTheory]
     [InlineData("https://doc.markdowny/C:/docs/a.png", @"C:\docs\a.png")]
     [InlineData("https://doc.markdowny/C:/docs/my%20image.png", @"C:\docs\my image.png")]
     [InlineData("https://doc.markdowny/C:/docs/%2e%2e/x.png", @"C:\x.png")]
@@ -23,7 +23,7 @@ public class PreviewPathsTests
     public void FilePathMapsUrlsBack(string url, string? expected) =>
         Assert.Equal(expected, PreviewPaths.FilePathFor(new Uri(url)));
 
-    [Fact]
+    [WindowsFact]
     public void RelativeLinksCanClimbToAnotherComputerButAreNotAllowed()
     {
         var document = @"C:\docs\sub\readme.md";
@@ -33,7 +33,7 @@ public class PreviewPathsTests
         Assert.False(PreviewPaths.IsAllowedPath(path!, document));
     }
 
-    [Theory]
+    [WindowsTheory]
     [InlineData(@"C:\images\a.png", @"C:\docs\readme.md", true)]
     [InlineData(@"D:\images\a.png", null, true)]
     [InlineData(@"\\server\share\images\a.png", @"\\server\share\docs\readme.md", true)]

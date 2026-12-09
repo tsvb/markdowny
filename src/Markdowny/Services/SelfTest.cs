@@ -1,5 +1,6 @@
 using System.Text;
 using Markdowny.Core.Editing;
+using Markdowny.Core.Preview;
 using Markdowny.Editor;
 using Markdowny.Views;
 using Microsoft.UI.Xaml;
@@ -1525,10 +1526,10 @@ public static class SelfTest
         // the markers between groups of blocks).
         async Task<bool> MatchesFullRender(string text)
         {
-            var expected = PreviewHost.JsString(Core.Markdown.MarkdownRenderer.ToHtml(text));
+            var expected = PreviewScripts.JsString(Core.Markdown.MarkdownRenderer.ToHtml(text));
             var script = "(function () { var t = document.createElement('template'); t.innerHTML = " + expected + ";" +
                 " t.content.querySelectorAll('meta, base, link').forEach(function (e) { e.remove(); });" +
-                " var c = document.getElementById('content').cloneNode(true), mark = " + PreviewHost.JsString(view.Preview.Marker) + ";" +
+                " var c = document.getElementById('content').cloneNode(true), mark = " + PreviewScripts.JsString(view.Preview.Marker) + ";" +
                 " Array.prototype.slice.call(c.childNodes).forEach(function (x) { if (x.nodeType === 8 && x.data === mark) x.remove(); });" +
                 " return t.innerHTML === c.innerHTML; })()";
             return await WaitUntilAsync(async () => await view.Preview.EvaluateAsync(script) == "true", TimeSpan.FromSeconds(5));
@@ -1767,7 +1768,7 @@ public static class SelfTest
         Perf("memory after the edit", MemoryUse());
         var html = Core.Markdown.MarkdownRenderer.ToHtml(view.GetText());
         var encode = System.Diagnostics.Stopwatch.StartNew();
-        _ = PreviewHost.JsString(html);
+        _ = PreviewScripts.JsString(html);
         Perf("edit: encoding the HTML for the page", $"{encode.ElapsedMilliseconds} ms ({html.Length / 1024} KB of HTML)");
 
         // Typing again while the worker renders cancels that render; the preview shows the newer text.
