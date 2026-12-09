@@ -71,6 +71,11 @@ public static class TextFileCodec
             encoding = Encoding.GetEncoding(1252);
             text = encoding.GetString(bytes);
         }
+        catch (DecoderFallbackException ex)
+        {
+            // A byte order mark says which encoding the file is in, so guessing another one would be wrong.
+            throw new UndecodableTextException(new TextFormat(encoding, false, LineEndingKind.LF).EncodingName, ex);
+        }
 
         var (ending, mixed) = DetectLineEnding(text, LineEndingKind.LF);
         return (text, new TextFormat(WithoutThrowing(encoding), bomLength > 0, ending, mixed));

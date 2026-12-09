@@ -162,12 +162,20 @@ public sealed partial class DocumentView : UserControl
 
     // ---------- Files ----------
 
-    public async Task LoadAsync(string path)
+    /// <summary>
+    /// Reads the file and shows its text. Returns false, leaving the editor as it is, if its text was
+    /// edited while the file was being read: what was typed then is never overwritten.
+    /// </summary>
+    public async Task<bool> LoadAsync(string path)
     {
         _loading = true;
+        var version = _textVersion;
         try
         {
-            Load(await File.ReadAllBytesAsync(path), path);
+            var bytes = await File.ReadAllBytesAsync(path);
+            if (version != _textVersion) return false;
+            Load(bytes, path);
+            return true;
         }
         finally
         {
@@ -523,8 +531,15 @@ public sealed partial class DocumentView : UserControl
         if (IsDirty)
         {
             ShowChangedOnDisk();
+            return;
         }
-        else if (await ReloadKeepingPositionAsync() is IOException and not (FileNotFoundException or DirectoryNotFoundException))
+        var error = await ReloadKeepingPositionAsync();
+        if (error is UndecodableTextException)
+        {
+            // Reading it again won't help: say why the editor still has the old text.
+            ShowChangedOnDisk($"Couldn't reload the file, so the version you had is still here. {error.Message}");
+        }
+        else if (error is IOException and not (FileNotFoundException or DirectoryNotFoundException))
         {
             // Another program has the file open (still writing it, for example): try again shortly.
             // A file that is gone or can't be read leaves the editor as it is.
@@ -566,6 +581,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>
     /// Loads the file again and keeps the caret's line. Returns the error if the file couldn't be read
     /// (deleted, moved, or locked by another program since it changed); the editor is then unchanged.
+    /// If the text was edited while the file was read, keeps the edits and opens the changed-on-disk bar.
     /// </summary>
     private async Task<Exception?> ReloadKeepingPositionAsync()
     {
@@ -573,7 +589,11 @@ public sealed partial class DocumentView : UserControl
         var line = Caret.Line;
         try
         {
-            await LoadAsync(FilePath);
+            if (!await LoadAsync(FilePath))
+            {
+                ShowChangedOnDisk();
+                return null;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

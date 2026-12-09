@@ -25,6 +25,8 @@ public sealed partial class MainWindow : Window
     private readonly AppSettings _settings;
     private bool _closeConfirmed;
     private bool _closePending;
+    /// <summary>The last <see cref="RestoreSessionAsync"/>; closing waits for it.</summary>
+    private Task _restoring = Task.CompletedTask;
     /// <summary>WinUI shows one ContentDialog at a time; dialogs asked for meanwhile wait their turn (see <see cref="ShowDialogAsync"/>).</summary>
     private readonly SemaphoreSlim _dialogTurn = new(1, 1);
     private ContentDialog? _openDialog;
@@ -79,7 +81,7 @@ public sealed partial class MainWindow : Window
         view.ApplyTheme(Root.RequestedTheme);
 
         Tabs.TabItems.Add(tab);
-        Tabs.SelectedItem = tab;
+        SelectTab(tab);
         UpdateTab(tab, view);
         view.Loaded += (_, _) => view.FocusEditor();
         return view;
@@ -158,7 +160,12 @@ public sealed partial class MainWindow : Window
         var view = reused ?? NewDocument();
         try
         {
-            await view.LoadAsync(fullPath);
+            while (!await view.LoadAsync(fullPath))
+            {
+                // Typed in while the file was read: that text stays in its tab, and the file opens in a new one.
+                reused = null;
+                view = NewDocument();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -180,9 +187,16 @@ public sealed partial class MainWindow : Window
     /// Opens the files that were open when markdowny last closed, in their order, and selects the one
     /// that was selected. For a file that can't be found now, asks whether to keep the copy saved at
     /// closing (in a tab that saves to the file's old path) or let it go. Nothing, if reopening files
-    /// is turned off.
+    /// is turned off. Closing the window meanwhile waits for it to finish (see <see cref="CloseWindowAsync"/>).
     /// </summary>
-    public async Task RestoreSessionAsync()
+    public Task RestoreSessionAsync()
+    {
+        var restoring = RestoreSessionCoreAsync();
+        _restoring = restoring;
+        return restoring;
+    }
+
+    private async Task RestoreSessionCoreAsync()
     {
         if (App.Session is not { } store || !_settings.ReopenFiles) return;
         var session = await Task.Run(store.Load);
@@ -290,13 +304,42 @@ public sealed partial class MainWindow : Window
         await Task.Run(() => store.Save(files, selected));
     }
 
+    /// <summary>
+    /// Selects a tab. While several tabs are added at once (one file each from several markdowny
+    /// processes started together by File Explorer), TabView can refuse a tab added a moment ago with
+    /// "The parameter is incorrect". The tab is then selected once TabView has caught up; if it still
+    /// refuses, the tab stays open and unselected rather than the file failing to open.
+    /// </summary>
+    private void SelectTab(TabViewItem tab)
+    {
+        try
+        {
+            Tabs.SelectedItem = tab;
+        }
+        catch (ArgumentException)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!Tabs.TabItems.Contains(tab)) return;
+                try
+                {
+                    Tabs.SelectedItem = tab;
+                }
+                catch (ArgumentException)
+                {
+                    // Left unselected: the user can still click it.
+                }
+            });
+        }
+    }
+
     /// <summary>Selects the tab that has this file open, if any, and returns its document.</summary>
     private DocumentView? SelectOpenTab(string fullPath)
     {
         var tab = Tabs.TabItems.OfType<TabViewItem>()
             .FirstOrDefault(t => string.Equals(((DocumentView)t.Content).FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
         if (tab is null) return null;
-        Tabs.SelectedItem = tab;
+        SelectTab(tab);
         return (DocumentView)tab.Content;
     }
 
@@ -537,7 +580,7 @@ public sealed partial class MainWindow : Window
     private async Task<bool> ConfirmSaveAsync(DocumentView view, bool fileMissing = false)
     {
         if (SuppressDialogs) return true;
-        Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().First(t => ReferenceEquals(t.Content, view));
+        SelectTab(Tabs.TabItems.OfType<TabViewItem>().First(t => ReferenceEquals(t.Content, view)));
         var dialog = new ContentDialog
         {
             Title = "markdowny",
@@ -632,6 +675,11 @@ public sealed partial class MainWindow : Window
         try
         {
             _openDialog?.Hide();
+            // Closed while last session's files are still opening (at the "File not found" question,
+            // which hiding it answers as Keep, or while a slow drive is read): wait until each has its
+            // tab, so the session saved below still lists them and no kept copy is deleted. A restore
+            // that failed was reported where it ran.
+            await Task.WhenAny(_restoring);
             // Every file is looked for at once, so files on a slow network share don't wait in turn.
             var documents = Documents.ToList();
             var missing = await Task.WhenAll(documents.Select(d => d.IsFileMissingAsync()));
