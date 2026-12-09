@@ -353,7 +353,7 @@ public sealed partial class DocumentView : UserControl
         var text = Editor.GetText();
         var title = Path.GetFileNameWithoutExtension(DisplayName);
         var css = PreviewHost.Css;
-        return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToHtml(text), title, css, forExport: true));
+        return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToExportHtml(text), title, css, forExport: true));
     }
 
     private void StartWatching()
