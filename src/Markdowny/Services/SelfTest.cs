@@ -124,6 +124,23 @@ public static class SelfTest
             Check("bullet list on CRLF lines", editor.GetText() == "a\r\n- b\r\n- c", Escape(editor.GetText()));
             Check("selection maps CRLF indexes", editor.SelectedText.Replace("\r", "") == "- b\n- c", Escape(editor.SelectedText));
 
+            // Line commands through the editor, on CRLF lines.
+            editor.LoadText("one\r\ntwo\r\nthree");
+            editor.LineEnding = LineEnding.CRLF;
+            editor.SetCursorPosition(1, 1);
+            view.Run(s => LineCommands.Move(s, up: true));
+            Check("move line up", editor.GetText() == "two\r\none\r\nthree" && view.Caret == new TextPos(0, 1), $"{Escape(editor.GetText())} caret {view.Caret}");
+            editor.Undo();
+            Check("moving a line undoes in one step", editor.GetText() == "one\r\ntwo\r\nthree", Escape(editor.GetText()));
+            editor.SetCursorPosition(2, 0);
+            view.Run(LineCommands.Duplicate);
+            Check("duplicate the last line", editor.GetText() == "one\r\ntwo\r\nthree\r\nthree" && view.Caret == new TextPos(3, 0), $"{Escape(editor.GetText())} caret {view.Caret}");
+            view.Run(LineCommands.Delete);
+            Check("delete the last line", editor.GetText() == "one\r\ntwo\r\nthree" && view.Caret.Line == 2, $"{Escape(editor.GetText())} caret {view.Caret}");
+            EditorAdapter.Select(editor, new TextPos(0, 0), new TextPos(2, 5));
+            view.Run(s => LineCommands.Sort(s));
+            Check("sort lines", editor.GetText() == "one\r\nthree\r\ntwo", Escape(editor.GetText()));
+
             editor.LoadText("Title");
             editor.SetCursorPosition(0, 2);
             view.Run(s => MarkdownFormatter.SetHeading(s, 2));

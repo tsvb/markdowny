@@ -33,6 +33,8 @@ rendered preview are there when you want them.
   endings from the status bar. A file that mixes line endings is marked "mixed" there and is saved
   with its most common one.
 - **Find and replace** with match case and whole word.
+- **Line commands**: move lines up and down, duplicate, delete, and sort them (Edit > Sort lines).
+  They act on the caret's line or every line the selection touches.
 - **Outline** of the document's headings; click a heading to jump to it.
 - **Preview** (optional) rendered with GitHub-flavored Markdown: tables, task lists, footnotes,
   front matter. Local images load from the document's folder; web images can be turned off in
@@ -78,6 +80,7 @@ Windows 10 PCs; if it's missing, the editor still works and the preview shows a 
 | Code block | Ctrl+Shift+C |
 | Find, replace, next, previous | Ctrl+F, Ctrl+H, F3, Shift+F3 |
 | Go to line | Ctrl+G |
+| Move line up/down, duplicate, delete | Alt+Up, Alt+Down, Ctrl+D, Ctrl+Shift+L |
 | Outline, preview, word wrap | Ctrl+Shift+O, Ctrl+Shift+P, Alt+Z |
 | Zoom in, out, reset | Ctrl+=, Ctrl+-, Ctrl+0 |
 | Settings | Ctrl+, |
