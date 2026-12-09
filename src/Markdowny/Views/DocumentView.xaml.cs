@@ -723,11 +723,17 @@ public sealed partial class DocumentView : UserControl
     public void ApplySettings(AppSettings settings)
     {
         _settings = settings;
-        // Only a pane turned on needs analysis (fonts and the like don't), and only in this tab
-        // if it is the selected one: other tabs catch up when they are selected.
-        var needsAnalysis = (settings.ShowPreview && !_previewShown) || (settings.ShowOutline && !_outlineShown);
+        // Only a pane turned on, or a preview setting changed, needs analysis (fonts and the like
+        // don't), and only in this tab if it is the selected one: other tabs catch up when they are
+        // selected. The first time (a new tab), analysis starts after the usual pause.
+        var first = !_settingsApplied;
+        var needsAnalysis = first
+            || (settings.ShowPreview && (!_previewShown || settings.LoadRemoteImages != _remoteImagesShown))
+            || (settings.ShowOutline && !_outlineShown);
+        _settingsApplied = true;
         _previewShown = settings.ShowPreview;
         _outlineShown = settings.ShowOutline;
+        _remoteImagesShown = settings.LoadRemoteImages;
         Editor.FontFamily = new FontFamily(settings.FontFamily);
         var textScale = _uiSettings.TextScaleFactor;
         Editor.FontSize = (int)Math.Round(settings.FontSize * textScale);
@@ -748,7 +754,7 @@ public sealed partial class DocumentView : UserControl
         PreviewBorder.Visibility = settings.ShowPreview ? Visibility.Visible : Visibility.Collapsed;
 
         if (!needsAnalysis) return;
-        if (IsActive)
+        if (IsActive || first)
         {
             _analysisTimer.Stop();
             _analysisTimer.Start();
@@ -759,9 +765,11 @@ public sealed partial class DocumentView : UserControl
         }
     }
 
-    // The panes shown when the settings were last applied.
+    // The settings that analysis depends on, as last applied.
+    private bool _settingsApplied;
     private bool _previewShown;
     private bool _outlineShown;
+    private bool _remoteImagesShown;
 
     public void ApplyTheme(ElementTheme theme)
     {
