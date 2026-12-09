@@ -40,10 +40,20 @@ rendered preview are there when you want them.
   front matter. Local images load from the document's folder; web images can be turned off in
   Settings. Scripts in documents are blocked, and a document can't make the app open a browser or
   reach another computer's shared folders by itself; links open in your browser when clicked.
-  **Export as HTML** (scripts in the document stay blocked in the exported page).
+  **Export as HTML**: scripts and frames in the document stay blocked in the exported page, and
+  a document can't make it redirect, load other stylesheets, or load images from another computer's
+  shared folders with Markdown image syntax.
+  The preview and exported page say what language the document is in, so screen readers read it
+  with the right voice: the language Windows displays, or the one a document names in its front
+  matter (`lang: fr`).
 - **View options**: light, dark, or follow Windows; Mica window; font and size; word wrap; line
   numbers; visible whitespace; readable line width; typewriter mode; zoom.
 - **Status bar**: line and column, words, characters, reading time, line endings, encoding.
+- **Picks up where you left off**: the tabs open when markdowny closes open again at the next start,
+  with their unsaved changes and Untitled tabs, so closing never asks you to save. The same comes back
+  after a crash or a power cut (the tabs are saved a few seconds after each change). A file changed by
+  another program meanwhile comes back with your changes and an offer to load the new version. Turn
+  off "Reopen files from last time" in Settings to be asked about unsaved changes instead.
 - **Auto-save** (optional) and reload when a file changes on disk.
 
 ## Install
@@ -75,6 +85,18 @@ Windows 10 PCs; if it's missing, the editor still works and the preview shows a 
 | Zoom in, out, reset | Ctrl+=, Ctrl+-, Ctrl+0 |
 | Settings | Ctrl+, |
 | Open the link under the pointer | Ctrl+click |
+| Next/previous pane (outline, editor, preview) | F6, Shift+F6 |
+| Menus | F10, or Alt and the underlined letter |
+
+## Accessibility
+
+- **Contrast.** Every syntax color, line numbers, and whitespace marks read at 4.5:1 or more on the editor's light and dark surfaces. A test checks each one.
+- **High contrast.** In a Windows high-contrast theme the editor draws all text in the system's text color and keeps bold and italic.
+- **Text size.** Windows' "Text size" setting (Settings > Accessibility > Text size) enlarges the editor's text, on top of the app's own zoom.
+- **Keyboard.** F6 and Shift+F6 move between the outline, the editor, and the preview (Tab indents in the editor). F10 or Alt opens the menus, and every menu item has an access key.
+- **Screen readers.** The outline names each heading and its level, find results are announced, and tabs with unsaved changes say so.
+
+**Known limitation:** the editor control draws its own text and doesn't yet expose it to screen readers through UI Automation's text pattern. As a stopgap, markdowny announces the line when you enter the editor, and the word, character, line, or selection the caret moves onto. Reading by sentence or paragraph, and review cursors, don't work in the editor yet. The preview pane is a regular web page and reads normally.
 
 ## Build from source
 

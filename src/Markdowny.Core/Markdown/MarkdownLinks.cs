@@ -35,12 +35,24 @@ public static partial class MarkdownLinks
     /// <summary>
     /// The length of a bare URL match without trailing punctuation that usually ends the sentence
     /// or closes surrounding Markdown ("see https://example.com." or "**https://example.com**").
+    /// A trailing ")" is kept when it closes a "(" in the URL, as GitHub does, so
+    /// "https://en.wikipedia.org/wiki/Foo_(bar)" stays whole but "(see https://x.org)" loses the ")".
     /// </summary>
     internal static int TrimmedUrlLength(ReadOnlySpan<char> url)
     {
         var length = url.Length;
-        while (length > 0 && url[length - 1] is '.' or ',' or ':' or ';' or '!' or '?' or '\'' or '"' or ')' or '*' or '_' or '~')
+        while (length > 0)
         {
+            var last = url[length - 1];
+            if (last == ')')
+            {
+                var unbalanced = url[..length].Count(')') - url[..length].Count('(');
+                if (unbalanced <= 0) break;
+            }
+            else if (last is not ('.' or ',' or ':' or ';' or '!' or '?' or '\'' or '"' or '*' or '_' or '~'))
+            {
+                break;
+            }
             length--;
         }
         return length;

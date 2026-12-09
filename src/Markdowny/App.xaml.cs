@@ -49,7 +49,20 @@ public partial class App : Application
         }
 
         var settingsDirectory = selfTestLog is null ? DataDirectory : Path.Combine(Path.GetTempPath(), $"markdowny-selftest-{Guid.NewGuid():N}");
-        if (selfTestLog is not null) ErrorLog.FilePath = Path.Combine(settingsDirectory, "crash.log");
+        if (selfTestLog is not null)
+        {
+            // Beside the self-test's log rather than in the settings folder, which is deleted at the
+            // end: a run that crashes or hangs leaves it for CI to show. Each run starts it afresh.
+            ErrorLog.FilePath = Path.GetFullPath(selfTestLog) + ".crash.log";
+            try
+            {
+                File.Delete(ErrorLog.FilePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The self-test reports anything left in it.
+            }
+        }
         s_store = new SettingsStore(Path.Combine(settingsDirectory, "settings.json"));
         Settings = s_store.Load();
         Session = new SessionStore(settingsDirectory);

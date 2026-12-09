@@ -97,6 +97,12 @@ public sealed class PreviewHost
     /// <summary>The message shown in place of the preview, if it stopped (used by the self-test).</summary>
     internal string? Message { get; private set; }
 
+    /// <summary>
+    /// What takes the keyboard focus for the preview: the WebView2, or the message shown in its place;
+    /// null when there is neither.
+    /// </summary>
+    public UIElement? FocusTarget => (UIElement?)_session?.View ?? _host.Child;
+
     /// <summary>The current page's WebView2 core, if it has one (used by the self-test).</summary>
     internal CoreWebView2? Core => _session?.Core;
 
@@ -147,6 +153,8 @@ public sealed class PreviewHost
         public string ShownText = string.Empty;
         // The base URL of the content shown.
         public string ShownBase = string.Empty;
+        // The page's lang attribute as last set (see Language); null until set on this page.
+        public string? ShownLanguage;
         // The page didn't keep the markers where they were put; show whole documents until it is reloaded.
         public bool MarkersFailed;
     }
@@ -175,7 +183,11 @@ public sealed class PreviewHost
             if (s_environment == environmentTask) s_environment = null;
             throw;
         }
-        await session.View.EnsureCoreWebView2Async(environment);
+        // Keys pressed in the page pass through the app first, so its shortcuts (Ctrl+Tab, Ctrl+S,
+        // F3...) work while the preview has the focus, as they do everywhere else in the window.
+        var controllerOptions = environment.CreateCoreWebView2ControllerOptions();
+        controllerOptions.AllowHostInputProcessing = true;
+        await session.View.EnsureCoreWebView2Async(environment, controllerOptions);
         var core = session.Core = session.View.CoreWebView2;
         if (session.Ended)
         {
@@ -243,6 +255,7 @@ public sealed class PreviewHost
         session.Shown = null;
         session.ShownText = string.Empty;
         session.ShownBase = string.Empty;
+        session.ShownLanguage = null;
         session.MarkersFailed = false;
         core.Navigate(session.ExpectedNavigation);
         await loaded.Task;
@@ -273,6 +286,18 @@ public sealed class PreviewHost
 
     /// <summary>Relative image paths and links resolve against the document's folder.</summary>
     public void SetDocumentPath(string? filePath) => _documentPath = filePath;
+
+    /// <summary>
+    /// The language of the document shown, for the page's <c>lang</c> attribute (see
+    /// <see cref="DocumentLanguage"/>); null for none. Applied with the next render.
+    /// </summary>
+    public string? Language
+    {
+        get => _language;
+        set => _language = DocumentLanguage.Valid(value);
+    }
+
+    private string? _language = DocumentLanguage.Default;
 
     /// <summary>
     /// Shows rendered Markdown (<see cref="MarkdownRenderer.Render"/>'s HTML body), starting a
@@ -440,6 +465,15 @@ public sealed class PreviewHost
     {
         await LoadPageAsync(session);
         var core = session.Core!;
+        // Before the content, so a screen reader reads it in its language from the first word.
+        if (Language != session.ShownLanguage)
+        {
+            // Language is a validated tag (letters, digits, hyphens), or empty to remove the attribute.
+            await core.ExecuteScriptAsync(Language is null
+                ? "document.documentElement.removeAttribute('lang')"
+                : $"document.documentElement.lang = '{Language}'");
+            session.ShownLanguage = Language;
+        }
         var baseHref = PreviewPaths.BaseHrefFor(_documentPath is null ? null : Path.GetDirectoryName(_documentPath));
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         // Relative links and images resolve differently against a new folder, so every node is replaced.

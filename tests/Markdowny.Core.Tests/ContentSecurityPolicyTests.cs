@@ -38,6 +38,8 @@ public class ContentSecurityPolicyTests
         var policy = Policy(page);
         Assert.Contains("script-src 'none'", policy);
         Assert.Contains("object-src 'none'", policy);
+        Assert.Contains("frame-src 'none'", policy);
+        Assert.Contains("child-src 'none'", policy);
         Assert.DoesNotContain("default-src", policy);
         Assert.DoesNotContain("img-src", policy);
     }

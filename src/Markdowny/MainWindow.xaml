@@ -27,47 +27,47 @@
             </TitleBar.IconSource>
         </TitleBar>
 
-        <MenuBar Grid.Row="1">
-            <MenuBarItem Title="File">
-                <MenuFlyoutItem Click="New_Click" KeyboardAcceleratorTextOverride="Ctrl+N" Text="New">
+        <MenuBar x:Name="AppMenu" Grid.Row="1">
+            <MenuBarItem Title="File" AccessKey="F">
+                <MenuFlyoutItem Click="New_Click" KeyboardAcceleratorTextOverride="Ctrl+N" AccessKey="N" Text="New">
                     <MenuFlyoutItem.Icon><SymbolIcon Symbol="Page2" /></MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
-                <MenuFlyoutItem Click="Open_Click" KeyboardAcceleratorTextOverride="Ctrl+O" Text="Open...">
+                <MenuFlyoutItem Click="Open_Click" KeyboardAcceleratorTextOverride="Ctrl+O" AccessKey="O" Text="Open...">
                     <MenuFlyoutItem.Icon><SymbolIcon Symbol="OpenFile" /></MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
-                <MenuFlyoutSubItem x:Name="RecentMenu" Text="Open recent" />
+                <MenuFlyoutSubItem x:Name="RecentMenu" AccessKey="R" Text="Open recent" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem Click="Save_Click" KeyboardAcceleratorTextOverride="Ctrl+S" Text="Save">
+                <MenuFlyoutItem Click="Save_Click" KeyboardAcceleratorTextOverride="Ctrl+S" AccessKey="S" Text="Save">
                     <MenuFlyoutItem.Icon><SymbolIcon Symbol="Save" /></MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
-                <MenuFlyoutItem Click="SaveAs_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+S" Text="Save as..." />
-                <MenuFlyoutItem Click="SaveAll_Click" Text="Save all" />
-                <MenuFlyoutItem Click="ExportHtml_Click" Text="Export as HTML..." />
+                <MenuFlyoutItem Click="SaveAs_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+S" AccessKey="A" Text="Save as..." />
+                <MenuFlyoutItem Click="SaveAll_Click" AccessKey="L" Text="Save all" />
+                <MenuFlyoutItem Click="ExportHtml_Click" AccessKey="E" Text="Export as HTML..." />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem Click="CloseTab_Click" KeyboardAcceleratorTextOverride="Ctrl+W" Text="Close tab" />
-                <MenuFlyoutItem Click="Exit_Click" Text="Exit" />
+                <MenuFlyoutItem Click="CloseTab_Click" KeyboardAcceleratorTextOverride="Ctrl+W" AccessKey="C" Text="Close tab" />
+                <MenuFlyoutItem Click="Exit_Click" AccessKey="X" Text="Exit" />
             </MenuBarItem>
 
-            <MenuBarItem Title="Edit">
-                <MenuFlyoutItem Click="Undo_Click" KeyboardAcceleratorTextOverride="Ctrl+Z" Text="Undo">
+            <MenuBarItem Title="Edit" AccessKey="E">
+                <MenuFlyoutItem Click="Undo_Click" KeyboardAcceleratorTextOverride="Ctrl+Z" AccessKey="U" Text="Undo">
                     <MenuFlyoutItem.Icon><SymbolIcon Symbol="Undo" /></MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
-                <MenuFlyoutItem Click="Redo_Click" KeyboardAcceleratorTextOverride="Ctrl+Y" Text="Redo">
+                <MenuFlyoutItem Click="Redo_Click" KeyboardAcceleratorTextOverride="Ctrl+Y" AccessKey="R" Text="Redo">
                     <MenuFlyoutItem.Icon><SymbolIcon Symbol="Redo" /></MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem Click="Cut_Click" KeyboardAcceleratorTextOverride="Ctrl+X" Text="Cut" />
-                <MenuFlyoutItem Click="Copy_Click" KeyboardAcceleratorTextOverride="Ctrl+C" Text="Copy" />
-                <MenuFlyoutItem Click="Paste_Click" KeyboardAcceleratorTextOverride="Ctrl+V" Text="Paste" />
-                <MenuFlyoutItem Click="SelectAll_Click" KeyboardAcceleratorTextOverride="Ctrl+A" Text="Select all" />
+                <MenuFlyoutItem Click="Cut_Click" KeyboardAcceleratorTextOverride="Ctrl+X" AccessKey="T" Text="Cut" />
+                <MenuFlyoutItem Click="Copy_Click" KeyboardAcceleratorTextOverride="Ctrl+C" AccessKey="C" Text="Copy" />
+                <MenuFlyoutItem Click="Paste_Click" KeyboardAcceleratorTextOverride="Ctrl+V" AccessKey="P" Text="Paste" />
+                <MenuFlyoutItem Click="SelectAll_Click" KeyboardAcceleratorTextOverride="Ctrl+A" AccessKey="A" Text="Select all" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem Click="Find_Click" KeyboardAcceleratorTextOverride="Ctrl+F" Text="Find...">
+                <MenuFlyoutItem Click="Find_Click" KeyboardAcceleratorTextOverride="Ctrl+F" AccessKey="F" Text="Find...">
                     <MenuFlyoutItem.Icon><SymbolIcon Symbol="Find" /></MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
-                <MenuFlyoutItem Click="Replace_Click" KeyboardAcceleratorTextOverride="Ctrl+H" Text="Replace..." />
-                <MenuFlyoutItem Click="FindNext_Click" KeyboardAcceleratorTextOverride="F3" Text="Find next" />
-                <MenuFlyoutItem Click="FindPrevious_Click" KeyboardAcceleratorTextOverride="Shift+F3" Text="Find previous" />
-                <MenuFlyoutItem Click="GoToLine_Click" KeyboardAcceleratorTextOverride="Ctrl+G" Text="Go to line..." />
+                <MenuFlyoutItem Click="Replace_Click" KeyboardAcceleratorTextOverride="Ctrl+H" AccessKey="E" Text="Replace..." />
+                <MenuFlyoutItem Click="FindNext_Click" KeyboardAcceleratorTextOverride="F3" AccessKey="N" Text="Find next" />
+                <MenuFlyoutItem Click="FindPrevious_Click" KeyboardAcceleratorTextOverride="Shift+F3" AccessKey="V" Text="Find previous" />
+                <MenuFlyoutItem Click="GoToLine_Click" KeyboardAcceleratorTextOverride="Ctrl+G" AccessKey="G" Text="Go to line..." />
                 <MenuFlyoutSeparator />
                 <MenuFlyoutItem Click="MoveLineUp_Click" AccessKey="M" KeyboardAcceleratorTextOverride="Alt+Up" Text="Move line up" />
                 <MenuFlyoutItem Click="MoveLineDown_Click" AccessKey="O" KeyboardAcceleratorTextOverride="Alt+Down" Text="Move line down" />
@@ -79,53 +79,53 @@
                 </MenuFlyoutSubItem>
             </MenuBarItem>
 
-            <MenuBarItem Title="Format">
-                <MenuFlyoutItem Click="Bold_Click" KeyboardAcceleratorTextOverride="Ctrl+B" Text="Bold" />
-                <MenuFlyoutItem Click="Italic_Click" KeyboardAcceleratorTextOverride="Ctrl+I" Text="Italic" />
-                <MenuFlyoutItem Click="Strikethrough_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+X" Text="Strikethrough" />
-                <MenuFlyoutItem Click="InlineCode_Click" KeyboardAcceleratorTextOverride="Ctrl+E" Text="Inline code" />
-                <MenuFlyoutItem Click="Link_Click" KeyboardAcceleratorTextOverride="Ctrl+K" Text="Link" />
-                <MenuFlyoutItem Click="Image_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+K" Text="Image" />
+            <MenuBarItem Title="Format" AccessKey="O">
+                <MenuFlyoutItem Click="Bold_Click" KeyboardAcceleratorTextOverride="Ctrl+B" AccessKey="B" Text="Bold" />
+                <MenuFlyoutItem Click="Italic_Click" KeyboardAcceleratorTextOverride="Ctrl+I" AccessKey="I" Text="Italic" />
+                <MenuFlyoutItem Click="Strikethrough_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+X" AccessKey="K" Text="Strikethrough" />
+                <MenuFlyoutItem Click="InlineCode_Click" KeyboardAcceleratorTextOverride="Ctrl+E" AccessKey="C" Text="Inline code" />
+                <MenuFlyoutItem Click="Link_Click" KeyboardAcceleratorTextOverride="Ctrl+K" AccessKey="L" Text="Link" />
+                <MenuFlyoutItem Click="Image_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+K" AccessKey="M" Text="Image" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutSubItem Text="Heading">
-                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+1" Tag="1" Text="Heading 1" />
-                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+2" Tag="2" Text="Heading 2" />
-                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+3" Tag="3" Text="Heading 3" />
-                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+4" Tag="4" Text="Heading 4" />
-                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+5" Tag="5" Text="Heading 5" />
-                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+6" Tag="6" Text="Heading 6" />
+                <MenuFlyoutSubItem AccessKey="H" Text="Heading">
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+1" Tag="1" AccessKey="1" Text="Heading 1" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+2" Tag="2" AccessKey="2" Text="Heading 2" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+3" Tag="3" AccessKey="3" Text="Heading 3" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+4" Tag="4" AccessKey="4" Text="Heading 4" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+5" Tag="5" AccessKey="5" Text="Heading 5" />
+                    <MenuFlyoutItem Click="Heading_Click" KeyboardAcceleratorTextOverride="Ctrl+6" Tag="6" AccessKey="6" Text="Heading 6" />
                 </MenuFlyoutSubItem>
-                <MenuFlyoutItem Click="BulletList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+8" Text="Bulleted list" />
-                <MenuFlyoutItem Click="NumberedList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+7" Text="Numbered list" />
-                <MenuFlyoutItem Click="TaskList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+9" Text="Task list" />
-                <MenuFlyoutItem Click="Quote_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+Q" Text="Quote" />
-                <MenuFlyoutItem Click="CodeBlock_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+C" Text="Code block" />
-                <MenuFlyoutItem Click="Table_Click" Text="Table" />
+                <MenuFlyoutItem Click="BulletList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+8" AccessKey="U" Text="Bulleted list" />
+                <MenuFlyoutItem Click="NumberedList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+7" AccessKey="N" Text="Numbered list" />
+                <MenuFlyoutItem Click="TaskList_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+9" AccessKey="T" Text="Task list" />
+                <MenuFlyoutItem Click="Quote_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+Q" AccessKey="Q" Text="Quote" />
+                <MenuFlyoutItem Click="CodeBlock_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+C" AccessKey="O" Text="Code block" />
+                <MenuFlyoutItem Click="Table_Click" AccessKey="A" Text="Table" />
             </MenuBarItem>
 
-            <MenuBarItem Title="View">
-                <ToggleMenuFlyoutItem x:Name="OutlineToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+O" Text="Outline" />
-                <ToggleMenuFlyoutItem x:Name="PreviewToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+P" Text="Preview" />
-                <ToggleMenuFlyoutItem x:Name="StatusBarToggle" Click="ViewToggle_Click" Text="Status bar" />
+            <MenuBarItem Title="View" AccessKey="V">
+                <ToggleMenuFlyoutItem x:Name="OutlineToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+O" AccessKey="O" Text="Outline" />
+                <ToggleMenuFlyoutItem x:Name="PreviewToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+P" AccessKey="P" Text="Preview" />
+                <ToggleMenuFlyoutItem x:Name="StatusBarToggle" Click="ViewToggle_Click" AccessKey="B" Text="Status bar" />
                 <MenuFlyoutSeparator />
-                <ToggleMenuFlyoutItem x:Name="WordWrapToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Alt+Z" Text="Word wrap" />
-                <ToggleMenuFlyoutItem x:Name="LineNumbersToggle" Click="ViewToggle_Click" Text="Line numbers" />
-                <ToggleMenuFlyoutItem x:Name="WhitespaceToggle" Click="ViewToggle_Click" Text="Show whitespace" />
-                <ToggleMenuFlyoutItem x:Name="ReadableWidthToggle" Click="ViewToggle_Click" Text="Readable line width" />
-                <ToggleMenuFlyoutItem x:Name="TypewriterToggle" Click="ViewToggle_Click" Text="Typewriter mode" />
+                <ToggleMenuFlyoutItem x:Name="WordWrapToggle" Click="ViewToggle_Click" KeyboardAcceleratorTextOverride="Alt+Z" AccessKey="W" Text="Word wrap" />
+                <ToggleMenuFlyoutItem x:Name="LineNumbersToggle" Click="ViewToggle_Click" AccessKey="L" Text="Line numbers" />
+                <ToggleMenuFlyoutItem x:Name="WhitespaceToggle" Click="ViewToggle_Click" AccessKey="H" Text="Show whitespace" />
+                <ToggleMenuFlyoutItem x:Name="ReadableWidthToggle" Click="ViewToggle_Click" AccessKey="R" Text="Readable line width" />
+                <ToggleMenuFlyoutItem x:Name="TypewriterToggle" Click="ViewToggle_Click" AccessKey="T" Text="Typewriter mode" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem Click="ZoomIn_Click" KeyboardAcceleratorTextOverride="Ctrl+=" Text="Zoom in" />
-                <MenuFlyoutItem Click="ZoomOut_Click" KeyboardAcceleratorTextOverride="Ctrl+-" Text="Zoom out" />
-                <MenuFlyoutItem Click="ZoomReset_Click" KeyboardAcceleratorTextOverride="Ctrl+0" Text="Reset zoom" />
+                <MenuFlyoutItem Click="ZoomIn_Click" KeyboardAcceleratorTextOverride="Ctrl+=" AccessKey="I" Text="Zoom in" />
+                <MenuFlyoutItem Click="ZoomOut_Click" KeyboardAcceleratorTextOverride="Ctrl+-" AccessKey="U" Text="Zoom out" />
+                <MenuFlyoutItem Click="ZoomReset_Click" KeyboardAcceleratorTextOverride="Ctrl+0" AccessKey="Z" Text="Reset zoom" />
                 <MenuFlyoutSeparator />
-                <MenuFlyoutItem Click="Settings_Click" KeyboardAcceleratorTextOverride="Ctrl+," Text="Settings...">
+                <MenuFlyoutItem Click="Settings_Click" KeyboardAcceleratorTextOverride="Ctrl+," AccessKey="S" Text="Settings...">
                     <MenuFlyoutItem.Icon><SymbolIcon Symbol="Setting" /></MenuFlyoutItem.Icon>
                 </MenuFlyoutItem>
             </MenuBarItem>
 
-            <MenuBarItem Title="Help">
-                <MenuFlyoutItem Click="MarkdownGuide_Click" Text="Markdown guide" />
-                <MenuFlyoutItem Click="About_Click" Text="About markdowny" />
+            <MenuBarItem Title="Help" AccessKey="H">
+                <MenuFlyoutItem Click="MarkdownGuide_Click" AccessKey="M" Text="Markdown guide" />
+                <MenuFlyoutItem Click="About_Click" AccessKey="A" Text="About markdowny" />
             </MenuBarItem>
         </MenuBar>
 
