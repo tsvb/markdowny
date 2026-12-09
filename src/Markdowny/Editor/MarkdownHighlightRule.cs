@@ -13,22 +13,16 @@ namespace Markdowny.Editor;
 internal sealed class MarkdownHighlightRule(TextControlBox editor) : IHighlightRule
 {
     // Text is ink, Markdown's own marks recede, and headings carry the brand indigo. Links are teal
-    // so they don't read as headings. KindOf maps a light color back to the first kind listed with it.
-    private static readonly Dictionary<MarkdownTokenKind, (Color Light, Color Dark)> Colors = new()
-    {
-        [MarkdownTokenKind.Text] = (Hex(0x1F2130), Hex(0xE4E4EE)),
-        [MarkdownTokenKind.Syntax] = (Hex(0x8A8DA8), Hex(0x7E819C)),
-        [MarkdownTokenKind.Heading] = (Hex(0x3D41B8), Hex(0xA9ADFF)),
-        [MarkdownTokenKind.ListMarker] = (Hex(0xB4530F), Hex(0xF0A560)),
-        [MarkdownTokenKind.Quote] = (Hex(0x5B5F7A), Hex(0xA3A6BD)),
-        [MarkdownTokenKind.Code] = (Hex(0x2B6B47), Hex(0x8FD6A8)),
-        [MarkdownTokenKind.Link] = (Hex(0x0E7086), Hex(0x67CFE0)),
-        [MarkdownTokenKind.Url] = (Hex(0x6E7190), Hex(0x8B8EA6)),
-        [MarkdownTokenKind.Html] = (Hex(0x8B3FB0), Hex(0xD7A6F5)),
-        [MarkdownTokenKind.Comment] = (Hex(0x6E7190), Hex(0x8B8EA6)),
-        [MarkdownTokenKind.FrontMatter] = (Hex(0x6E7190), Hex(0x8B8EA6)),
-        [MarkdownTokenKind.Strikethrough] = (Hex(0x8A8DA8), Hex(0x7E819C)),
-    };
+    // so they don't read as headings. Every color reads at 4.5:1 or more on its surface (see
+    // SyntaxPalette, which the tests check). KindOf maps a light color back to the first kind listed with it.
+    private static readonly Dictionary<MarkdownTokenKind, (Color Light, Color Dark)> Colors =
+        SyntaxPalette.Tokens.ToDictionary(t => t.Key, t => (Hex(t.Value.Light), Hex(t.Value.Dark)));
+
+    /// <summary>
+    /// The system's text color while Windows is in high contrast: every token is drawn in it, and
+    /// only bold and italic tell them apart. Null otherwise.
+    /// </summary>
+    public static Color? HighContrastText { get; set; }
 
     /// <summary>One shared font style per combination of bold, italic, and underline.</summary>
     private static readonly CodeFontStyle?[] Styles = Enumerable.Range(0, 8)
@@ -66,7 +60,7 @@ internal sealed class MarkdownHighlightRule(TextControlBox editor) : IHighlightR
 
         foreach (var span in _spans)
         {
-            var (light, dark) = Colors[span.Kind];
+            var (light, dark) = HighContrastText is { } system ? (system, system) : Colors[span.Kind];
             result.Add(new HighlightSpan
             {
                 Start = offsets[span.Line] + span.Start,
