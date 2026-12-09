@@ -20,12 +20,15 @@ public static class SelfTest
     {
         var log = new StringBuilder();
         var failures = 0;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logPath))!);
         void Check(string name, bool ok, string detail = "")
         {
             if (!ok) failures++;
             log.Append(ok ? "PASS " : "FAIL ").Append(name);
             if (detail.Length > 0) log.Append(" :: ").Append(detail);
             log.AppendLine();
+            // Saved as it goes, so a run that hangs or crashes shows how far it got.
+            WriteLog(log, logPath);
         }
 
         var folder = Path.Combine(Path.GetTempPath(), $"markdowny-selftest-{Guid.NewGuid():N}");
@@ -452,6 +455,19 @@ public static class SelfTest
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logPath))!);
         File.WriteAllText(logPath, log.ToString());
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>Saves the log so far; a write that fails is retried at the next check.</summary>
+    private static void WriteLog(StringBuilder log, string logPath)
+    {
+        try
+        {
+            File.WriteAllText(logPath, log.ToString());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Finish writes it again at the end.
+        }
     }
 
     /// <summary>

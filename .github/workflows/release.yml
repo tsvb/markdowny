@@ -23,12 +23,17 @@ jobs:
           - platform: ARM64
             runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
+
+      # The same unit tests as CI, so a tag on a commit that never passed them can't be released.
+      - name: Unit tests
+        run: dotnet test tests/Markdowny.Core.Tests -c Release
 
       - name: Publish
         id: publish
@@ -38,7 +43,12 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           PLATFORM: ${{ matrix.platform }}
         run: |
-          $version = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME.TrimStart('v') } else { '0.0.0-dryrun' }
+          $version = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME.Substring(1) } else { '0.0.0-dryrun' }
+          # Tags look like v1.2.3 or v1.2.3-beta.1; anything else would stamp a bad version on the app.
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            Write-Host "::error::The tag $env:REF_NAME isn't a version like v1.2.3 or v1.2.3-beta.1."
+            exit 1
+          }
           dotnet publish src/Markdowny -c Release -p:Platform=$env:PLATFORM -p:Version=$version -o out/markdowny
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -47,6 +57,14 @@ jobs:
       - name: UI self-test
         shell: pwsh
         run: ./.github/scripts/self-test.ps1 out/markdowny/Markdowny.exe
+
+      - name: Upload self-test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: self-test-logs-${{ matrix.platform }}
+          path: ${{ runner.temp }}/self-test.log*
+          if-no-files-found: ignore
 
       - name: Zip
         shell: pwsh
