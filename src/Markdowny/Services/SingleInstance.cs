@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
-using System.Text;
+using Markdowny.Core.Documents;
 using Microsoft.UI.Dispatching;
 using Microsoft.Win32.SafeHandles;
 
@@ -26,8 +26,6 @@ public sealed class SingleInstance
 
     private const byte Accepted = 1;
     private const byte Refused = 0;
-    private const int MaxPaths = 10_000;
-    private const int MaxPathBytes = 64 * 1024;
 
     /// <summary>How long a later markdowny tries to reach a first one that doesn't answer before it opens its own window.</summary>
     private static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(10);
@@ -200,33 +198,17 @@ public sealed class SingleInstance
             if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var serverId)) AllowSetForegroundWindow(serverId);
 
             using var answerTime = new CancellationTokenSource(AnswerLimit);
-            await pipe.WriteAsync(Encode(paths), answerTime.Token);
+            await pipe.WriteAsync(OpenRequest.Encode(paths), answerTime.Token);
             await pipe.FlushAsync(answerTime.Token);
             var answer = new byte[1];
             if (await pipe.ReadAsync(answer, answerTime.Token) != 1) return Answer.None;
             return answer[0] == Accepted ? Answer.Accepted : Answer.Refused;
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException or OperationCanceledException or UnauthorizedAccessException)
+        // ArgumentException: too many paths, or one too long, to send; this markdowny opens them itself.
+        catch (Exception ex) when (ex is TimeoutException or IOException or OperationCanceledException or UnauthorizedAccessException or ArgumentException)
         {
             return Answer.None;
         }
-    }
-
-    /// <summary>A count, then each path as a length and UTF-8 bytes.</summary>
-    private static byte[] Encode(IReadOnlyList<string> paths)
-    {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
-        {
-            writer.Write(paths.Count);
-            foreach (var path in paths)
-            {
-                var bytes = Encoding.UTF8.GetBytes(path);
-                writer.Write(bytes.Length);
-                writer.Write(bytes);
-            }
-        }
-        return buffer.ToArray();
     }
 
     // ---------- Listening ----------
@@ -270,7 +252,7 @@ public sealed class SingleInstance
             try
             {
                 using var requestTime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                var paths = await ReadRequestAsync(server, requestTime.Token);
+                var paths = await OpenRequest.ReadAsync(server, requestTime.Token);
                 var accepted = !_stopped && await AskAsync(paths);
                 await server.WriteAsync(new[] { accepted ? Accepted : Refused });
                 await server.FlushAsync();
@@ -280,29 +262,6 @@ public sealed class SingleInstance
                 // The other markdowny gave up or sent something else: it opens its own window.
             }
         }
-    }
-
-    private static async Task<List<string>> ReadRequestAsync(Stream stream, CancellationToken token)
-    {
-        var count = await ReadInt32Async(stream, token);
-        if (count is < 0 or > MaxPaths) throw new InvalidDataException("Too many paths.");
-        var paths = new List<string>(count);
-        for (var i = 0; i < count; i++)
-        {
-            var length = await ReadInt32Async(stream, token);
-            if (length is < 0 or > MaxPathBytes) throw new InvalidDataException("Path too long.");
-            var bytes = new byte[length];
-            await stream.ReadExactlyAsync(bytes, token);
-            paths.Add(Encoding.UTF8.GetString(bytes));
-        }
-        return paths;
-    }
-
-    private static async Task<int> ReadInt32Async(Stream stream, CancellationToken token)
-    {
-        var bytes = new byte[4];
-        await stream.ReadExactlyAsync(bytes, token);
-        return BitConverter.ToInt32(bytes);
     }
 
     /// <summary>Waits for the window, then asks it on the UI thread to open the files.</summary>

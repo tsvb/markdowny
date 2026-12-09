@@ -14,6 +14,11 @@ Thanks for helping. Bug reports, ideas, and pull requests are welcome.
   and settings belong in `src/Markdowny.Core`, which has no UI dependencies. Add xUnit tests in
   `tests/Markdowny.Core.Tests` for every change there; the tests describe text with a `|` caret
   or a `[selection]`, which keeps them readable.
+- Rules that decide what the app does, even when the app carries them out, belong there too:
+  what a link does (`LinkAction`), how to respond to a file changed on disk (`DiskCheck`), the
+  scripts the preview runs (`PreviewScripts`), and the message between markdowny processes
+  (`OpenRequest`). Tests that use Windows paths take `[WindowsFact]` or `[WindowsTheory]`, so
+  they run in CI and skip elsewhere.
 - `src/Markdowny` holds the WinUI 3 app. Keep code-behind thin: translate UI events into calls
   to the core library.
 - Behavior that needs the real window (file round-trips, WebView2 preview) is covered by the
