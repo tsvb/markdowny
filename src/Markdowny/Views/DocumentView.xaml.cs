@@ -826,7 +826,7 @@ public sealed partial class DocumentView : UserControl
             Editor.Focus(FocusState.Keyboard);
             return InputBox?.Focus(FocusState.Keyboard) ?? true;
         }));
-        if (_settings.ShowPreview && _preview.FocusTarget is Control preview) panes.Add((preview, () => preview.Focus(FocusState.Keyboard)));
+        if (_settings.ShowPreview && _preview.FocusTarget is { } preview) panes.Add((preview, () => preview.Focus(FocusState.Keyboard)));
         if (panes.Count < 2) return false;
 
         var focused = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
