@@ -70,13 +70,16 @@ public static class CaretAnnouncement
         return count;
     }
 
-    /// <summary>The word starting at the caret (Ctrl+Right lands on a word's start), with its trailing punctuation.</summary>
+    /// <summary>The word the caret is on, whole even when the caret is inside it, with its trailing punctuation.</summary>
     internal static string WordAt(string line, int col)
     {
         if (char.IsWhiteSpace(line[col])) return CharacterName(line[col]);
+        // The whole word, as screen readers say it, even when the caret lands inside it.
+        var start = col;
+        while (start > 0 && !char.IsWhiteSpace(line[start - 1])) start--;
         var end = col;
         while (end < line.Length && !char.IsWhiteSpace(line[end])) end++;
-        return line[col..end];
+        return line[start..end];
     }
 
     internal static string CharacterName(char c) => c switch

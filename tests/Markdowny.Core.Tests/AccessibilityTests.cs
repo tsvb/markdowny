@@ -56,6 +56,14 @@ public class AccessibilityTests
         Assert.Equal(expected, CaretAnnouncement.Describe(Lines, At(fromLine, fromCol), At(toLine, toCol), textChanged: false));
 
     [Fact]
+    public void A_caret_that_lands_inside_a_word_says_the_whole_word()
+    {
+        string[] lines = ["## Title"];
+        Assert.Equal("Title", CaretAnnouncement.Describe(lines, At(0, 0), At(0, 4), false));
+        Assert.Equal("Title", CaretAnnouncement.Describe(lines, At(0, 0), At(0, 3), false));
+    }
+
+    [Fact]
     public void Typing_and_standing_still_say_nothing()
     {
         Assert.Null(CaretAnnouncement.Describe(Lines, At(2, 0), At(2, 1), textChanged: true));
