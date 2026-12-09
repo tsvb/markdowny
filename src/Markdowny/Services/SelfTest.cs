@@ -275,6 +275,15 @@ public static class SelfTest
                     Check("preview takes the keyboard focus", false,
                         $"foreground={foreground} (window {hwnd:X}, foreground was {foregroundBefore:X}, is {NativeKeys.GetForegroundWindow():X}) focus is {Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot)?.GetType().Name ?? "nothing"}");
                 }
+
+                // The page says what language it is in: here, the one Windows displays.
+                // ExecuteScriptAsync returns JSON: a quoted string (a valid tag needs no escaping).
+                var expectedLang = $"\"{Core.Markdown.DocumentLanguage.Default}\"";
+                var lang = await previewDoc.Preview.EvaluateAsync("document.documentElement.lang");
+                Check("preview page has the display language", lang == expectedLang, $"{lang}, expected {expectedLang}");
+                var exported = await previewDoc.BuildExportHtmlAsync();
+                var exportLang = Core.Markdown.DocumentLanguage.Default is { } shown ? $"<html lang=\"{shown}\">" : "<html>";
+                Check("exported page has the display language", exported.Contains(exportLang), exported[..Math.Min(80, exported.Length)].Replace("\n", " "));
                 var imageLoaded = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
                 Check("preview loads relative image", imageLoaded, await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return i ? i.src + ' complete=' + i.complete + ' w=' + i.naturalWidth + ' base=' + document.baseURI : 'no image';})()"));
                 var title = await previewDoc.Preview.EvaluateAsync("document.title");

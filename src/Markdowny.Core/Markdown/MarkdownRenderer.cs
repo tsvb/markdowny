@@ -19,6 +19,9 @@ public sealed record RenderedMarkdown(RenderedHtml Html, IReadOnlyList<OutlineIt
     public TimeSpan ParseTime { get; init; }
     public TimeSpan RenderTime { get; init; }
 
+    /// <summary>The language the document names in its front matter, if any (see <see cref="DocumentLanguage"/>).</summary>
+    public string? Language { get; init; }
+
     /// <summary>The document is nested too deeply to render: <see cref="Html"/> is a notice saying so, and the outline is empty.</summary>
     public bool IsTooDeeplyNested { get; init; }
 }
@@ -135,6 +138,7 @@ public static class MarkdownRenderer
         }
         return new RenderedMarkdown(html, outline)
         {
+            Language = DocumentLanguage.FromFrontMatter(markdown),
             ParseTime = System.Diagnostics.Stopwatch.GetElapsedTime(started, parsed),
             RenderTime = System.Diagnostics.Stopwatch.GetElapsedTime(parsed),
         };
@@ -200,14 +204,18 @@ public static class MarkdownRenderer
 
     /// <summary>
     /// Builds a complete HTML page with a Content-Security-Policy (see <see cref="ContentSecurityPolicy"/>).
-    /// <paramref name="allowRemoteImages"/> lets the preview load https images from the web.
+    /// <paramref name="allowRemoteImages"/> lets the preview load https images from the web, and
+    /// <paramref name="language"/> is the page's <c>lang</c> (see <see cref="DocumentLanguage"/>).
     /// </summary>
-    public static string BuildPage(string bodyHtml, string title, string css, string? baseHref = null, bool forExport = false, bool allowRemoteImages = true)
+    public static string BuildPage(string bodyHtml, string title, string css, string? baseHref = null, bool forExport = false, bool allowRemoteImages = true, string? language = null)
     {
         var sb = new StringBuilder();
+        sb.Append("<!DOCTYPE html>\n<html");
+        // Screen readers read the page in its language (see DocumentLanguage); a tag that isn't one is left out.
+        if (DocumentLanguage.Valid(language) is { } lang) sb.Append(" lang=\"").Append(lang).Append('"');
         // The app's own preview page is marked, so its stylesheet can match the app's document surface;
         // an exported page keeps a background of its own.
-        sb.Append(forExport ? "<!DOCTYPE html>\n<html>\n" : "<!DOCTYPE html>\n<html class=\"in-app\">\n");
+        sb.Append(forExport ? ">\n" : " class=\"in-app\">\n");
         sb.Append("<head>\n<meta charset=\"utf-8\">\n");
         sb.Append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
         sb.Append("<meta http-equiv=\"Content-Security-Policy\" content=\"").Append(ContentSecurityPolicy(forExport, allowRemoteImages)).Append("\">\n");

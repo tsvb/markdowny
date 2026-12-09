@@ -41,6 +41,9 @@ rendered preview are there when you want them.
   **Export as HTML**: scripts and frames in the document stay blocked in the exported page, and
   a document can't make it redirect, load other stylesheets, or load images from another computer's
   shared folders with Markdown image syntax.
+  The preview and exported page say what language the document is in, so screen readers read it
+  with the right voice: the language Windows displays, or the one a document names in its front
+  matter (`lang: fr`).
 - **View options**: light, dark, or follow Windows; Mica window; font and size; word wrap; line
   numbers; visible whitespace; readable line width; typewriter mode; zoom.
 - **Status bar**: line and column, words, characters, reading time, line endings, encoding.
