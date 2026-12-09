@@ -1,14 +1,17 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build, self-test, and publish a GitHub release with x64 and ARM64 zips.
-# Run it by hand (Actions > Release > Run workflow) for a dry run: the zips are built, tested, and
-# kept as workflow artifacts, and no release is created.
+# Push a tag such as v0.1.0 to build, self-test, sign, and publish a GitHub release with x64 and
+# ARM64 zips. Run it by hand (Actions > Release > Run workflow) for a dry run: the zips are built,
+# tested, signed if signing is set up, and kept as workflow artifacts; no release is created.
+#
+# Signing uses Azure Artifact Signing (formerly Trusted Signing) and runs only once it is set up:
+# see docs/signing.md. Without it the zips are built unsigned, with a warning on the run.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
-# Only the job that creates the release can write to the repository.
+# Each job asks for what it needs beyond reading the repository.
 permissions:
   contents: read
 
@@ -24,8 +27,12 @@ jobs:
             runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.publish.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
@@ -53,7 +60,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "version=$version" >> $env:GITHUB_OUTPUT
 
-      # A build that fails the self-test is never zipped or released.
+      # A build that fails the self-test is never signed, zipped, or released.
       - name: UI self-test
         shell: pwsh
         run: ./.github/scripts/self-test.ps1 out/markdowny/Markdowny.exe
@@ -66,33 +73,130 @@ jobs:
           path: ${{ runner.temp }}/self-test.log*
           if-no-files-found: ignore
 
-      - name: Zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.platform }}
+          path: out/markdowny
+          retention-days: 1
+
+  # Signs markdowny's own files for both platforms and zips them. Signing only adds a signature to
+  # each file, so what was self-tested is what ships. One x64 job signs both: the signing action
+  # runs on x64 Windows only.
+  package:
+    needs: publish
+    runs-on: windows-latest
+    timeout-minutes: 20
+    # The Azure identity used for signing trusts only jobs in this environment (see docs/signing.md),
+    # and the environment's rules can limit it to release tags.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.publish.outputs.version }}
+      SIGN: ${{ vars.SIGNING_ACCOUNT != '' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unsigned-*
+
+      - name: Files to sign
+        id: files
+        shell: pwsh
+        run: |
+          # Only markdowny's own files: the .NET and Windows App SDK files are already signed by Microsoft.
+          $files = foreach ($platform in 'x64', 'ARM64') {
+            foreach ($name in 'Markdowny.exe', 'Markdowny.dll', 'Markdowny.Core.dll') {
+              $path = Join-Path $PWD "unsigned-$platform/$name"
+              if (-not (Test-Path $path)) { Write-Host "::error::$path is missing."; exit 1 }
+              $path
+            }
+          }
+          "list<<EOF`n$($files -join "`n")`nEOF" >> $env:GITHUB_OUTPUT
+
+      - name: Note unsigned build
+        if: env.SIGN != 'true'
+        run: echo "::warning::Signing isn't set up (see docs/signing.md), so these zips are unsigned."
+
+      - name: Azure login
+        if: env.SIGN == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign
+        if: env.SIGN == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ steps.files.outputs.list }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: markdowny
+          description-url: https://github.com/${{ github.repository }}
+
+      # Windows checks each signature and its timestamp, so a signing step that quietly did nothing
+      # can't publish unsigned files as signed.
+      - name: Check signatures
+        if: env.SIGN == 'true'
         shell: pwsh
         env:
-          VERSION: ${{ steps.publish.outputs.version }}
-          PLATFORM: ${{ matrix.platform }}
-        run: Compress-Archive -Path out/markdowny -DestinationPath "markdowny-$env:VERSION-win-$($env:PLATFORM.ToLowerInvariant()).zip"
+          FILES: ${{ steps.files.outputs.list }}
+        run: |
+          $failed = $false
+          foreach ($path in $env:FILES -split "`n" | Where-Object { $_ }) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $path
+            Write-Host "$($signature.Status) $($signature.SignerCertificate.Subject) $path"
+            if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate) { $failed = $true }
+          }
+          if ($failed) { Write-Host '::error::A file is not signed and timestamped.'; exit 1 }
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          foreach ($platform in 'x64', 'ARM64') {
+            # The folder inside the zip is markdowny, as before.
+            Rename-Item "unsigned-$platform" markdowny
+            Compress-Archive -Path markdowny -DestinationPath "markdowny-$env:VERSION-win-$($platform.ToLowerInvariant()).zip"
+            Rename-Item markdowny "unsigned-$platform"
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: markdowny-${{ matrix.platform }}
+          name: markdowny-zips
           path: markdowny-*.zip
 
   # A dry run also downloads the zips and computes checksums, so these steps are tested before a tag.
   release:
-    needs: publish
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          merge-multiple: true
+          name: markdowny-zips
 
       - name: Checksums
         run: |
           sha256sum markdowny-*.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      # A signed record, kept by GitHub apart from the release, that these zips came from this
+      # workflow at this commit: `gh attestation verify <zip> --repo <owner>/<repo>` checks it.
+      - name: Attest build provenance
+        if: github.ref_type == 'tag'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS.txt
 
       - name: Create release
         if: github.ref_type == 'tag'
