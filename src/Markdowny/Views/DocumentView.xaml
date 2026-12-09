@@ -88,7 +88,7 @@
             <Button Grid.Column="4" Click="FindNext_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Next match" ToolTipService.ToolTip="Next match (F3)">
                 <FontIcon FontSize="14" Glyph="&#xE70D;" />
             </Button>
-            <TextBlock x:Name="FindStatus" Grid.Column="5" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <TextBlock x:Name="FindStatus" Grid.Column="5" Margin="8,0,0,0" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
             <Button Grid.Column="7" Click="CloseFind_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Close find" ToolTipService.ToolTip="Close (Esc)">
                 <FontIcon FontSize="12" Glyph="&#xE711;" />
             </Button>
@@ -109,6 +109,8 @@
             BorderThickness="0,0,1,0"
             IsItemClickEnabled="True"
             ItemClick="OutlineList_ItemClick"
+            AutomationProperties.Name="Outline"
+            ContainerContentChanging="OutlineList_ContainerContentChanging"
             SelectionMode="None">
             <ListView.Header>
                 <TextBlock Margin="12,0,0,6" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" Text="Outline" />

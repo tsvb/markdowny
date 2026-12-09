@@ -3,6 +3,7 @@ using Markdowny.Core.Editing;
 using Markdowny.Editor;
 using Markdowny.Views;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using TextControlBoxNS;
 
@@ -20,12 +21,15 @@ public static class SelfTest
     {
         var log = new StringBuilder();
         var failures = 0;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logPath))!);
         void Check(string name, bool ok, string detail = "")
         {
             if (!ok) failures++;
             log.Append(ok ? "PASS " : "FAIL ").Append(name);
             if (detail.Length > 0) log.Append(" :: ").Append(detail);
             log.AppendLine();
+            // Saved as it goes, so a run that hangs or crashes shows how far it got.
+            WriteLog(log, logPath);
         }
 
         var folder = Path.Combine(Path.GetTempPath(), $"markdowny-selftest-{Guid.NewGuid():N}");
@@ -129,6 +133,38 @@ public static class SelfTest
             await Task.Delay(100);
             Check("caret position reported 0-based", view.Caret == new TextPos(0, 4), view.Caret.ToString());
 
+            // Accessibility: the editor's hidden input box is what a screen reader reads, so it is
+            // named, and caret moves are announced while it has the focus.
+            Check("editor input box is named for screen readers",
+                view.InputBox is { } inputBox && AutomationProperties.GetName(inputBox) == $"{view.DisplayName}, Markdown editor",
+                view.InputBox is null ? "no input box" : AutomationProperties.GetName(view.InputBox));
+            view.FocusEditor();
+            if (await WaitUntil(() => view.InputBox?.FocusState is not (null or FocusState.Unfocused), TimeSpan.FromSeconds(3)))
+            {
+                editor.SetCursorPosition(0, 0);
+                view.AnnounceSelection();
+                editor.SetCursorPosition(0, 4);
+                view.AnnounceSelection();
+                Check("moving the caret announces the word", view.LastAnnouncement?.Contains("Title") == true, view.LastAnnouncement ?? "nothing");
+                editor.SetSelection(3, 5);
+                view.AnnounceSelection();
+                Check("selecting announces the selection", view.LastAnnouncement == "Title, selected", view.LastAnnouncement ?? "nothing");
+            }
+            else
+            {
+                Check("editor takes the focus for announcements", false, view.InputBox?.FocusState.ToString() ?? "no input box");
+            }
+            var unkeyed = new List<string>();
+            foreach (var top in window.Menu.Items)
+            {
+                if (string.IsNullOrEmpty(top.AccessKey)) unkeyed.Add(top.Title);
+                foreach (var item in top.Items.OfType<MenuFlyoutItemBase>().Where(i => i is not MenuFlyoutSeparator))
+                {
+                    if (string.IsNullOrEmpty(item.AccessKey)) unkeyed.Add($"{top.Title} > {(item as MenuFlyoutItem)?.Text ?? (item as MenuFlyoutSubItem)?.Text}");
+                }
+            }
+            Check("every menu item has an access key", unkeyed.Count == 0, string.Join(", ", unkeyed));
+
             editor.SetCursorPosition(0, 0);
             Check("find", editor.BeginSearch("Title", false, true) == SearchResult.Found);
             editor.EndSearch();
@@ -170,10 +206,27 @@ public static class SelfTest
             Check("preview initializes WebView2", ready);
             await Task.Delay(800);
             Check("outline lists headings", previewDoc.Outline.Count == 2, string.Join(" | ", previewDoc.Outline.Select(o => $"{o.Level}:{o.Title}@{o.Line}")));
+            var rowNames = previewDoc.OutlineRowNames;
+            Check("outline rows name their heading level", rowNames.SequenceEqual((string[])["Preview test, heading level 1", "Second, heading level 2"]), string.Join(" | ", rowNames));
             if (ready)
             {
                 var hasContent = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("document.querySelectorAll('#content h1, #content table').length") == "2", TimeSpan.FromSeconds(5));
                 Check("preview renders heading and table", hasContent);
+                // F6 goes round the panes that are shown: editor, preview, outline, editor.
+                previewDoc.FocusEditor();
+                await WaitUntil(() => previewDoc.FocusedPane == "editor", TimeSpan.FromSeconds(2));
+                var visited = new List<string?>();
+                for (var i = 0; i < 3; i++)
+                {
+                    previewDoc.FocusNextPane(backwards: false);
+                    var expected = i switch { 0 => "preview", 1 => "outline", _ => "editor" };
+                    await WaitUntil(() => previewDoc.FocusedPane == expected, TimeSpan.FromSeconds(2));
+                    visited.Add(previewDoc.FocusedPane);
+                }
+                Check("F6 cycles editor, preview, outline", visited.SequenceEqual((string?[])["preview", "outline", "editor"]), string.Join(" > ", visited.Select(v => v ?? "none")));
+                previewDoc.FocusNextPane(backwards: true);
+                await WaitUntil(() => previewDoc.FocusedPane == "outline", TimeSpan.FromSeconds(2));
+                Check("Shift+F6 goes back", previewDoc.FocusedPane == "outline", previewDoc.FocusedPane ?? "none");
 
                 // Shortcuts while the preview has the focus: a real key press, through Windows' input
                 // queue, reaches the WebView2's browser process first. Ctrl+Tab runs once, not twice.
@@ -502,6 +555,19 @@ public static class SelfTest
         return failures == 0 ? 0 : 1;
     }
 
+    /// <summary>Saves the log so far; a write that fails is retried at the next check.</summary>
+    private static void WriteLog(StringBuilder log, string logPath)
+    {
+        try
+        {
+            File.WriteAllText(logPath, log.ToString());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Finish writes it again at the end.
+        }
+    }
+
     /// <summary>
     /// A file's encoding can't store a typed character; a reload fails; a document is nested too
     /// deeply to render; two dialogs are asked for at once. Each used to lose data or end the app.
@@ -654,12 +720,14 @@ public static class SelfTest
         }
 
         // Closing the window while a dialog is open dismisses that dialog and asks about unsaved
-        // changes; canceling the question keeps the window open.
+        // changes; canceling the question keeps the window open. Asked only with reopening files
+        // turned off: otherwise closing keeps the changes for next time (hot exit) and asks nothing.
         var unsaved = window.NewDocument();
         await WaitUntil(() => unsaved.IsLoaded, TimeSpan.FromSeconds(5));
         unsaved.TextEditor.SetLineText(0, "unsaved");
         var isDirty = await WaitUntil(() => unsaved.IsDirty, TimeSpan.FromSeconds(5));
         window.SuppressDialogs = false;
+        App.Settings.ReopenFiles = false;
         try
         {
             var open = window.ShowMessageAsync("Already open", "A dialog that is open when the window is closed.");
@@ -676,6 +744,7 @@ public static class SelfTest
         finally
         {
             window.SuppressDialogs = true;
+            App.Settings.ReopenFiles = true;
         }
         await window.CloseDocumentAsync(unsaved);
     }
@@ -847,6 +916,8 @@ public static class SelfTest
             check("a clean tab whose file is still there closes without asking", quiet && await closingKept && kept.IsClosed, $"quiet={quiet}");
 
             File.Delete(path);
+            // With reopening files on, closing asks nothing (hot exit); this is the question asked without it.
+            App.Settings.ReopenFiles = false;
             var closingWindow = window.CloseWindowAsync();
             // Other tabs with unsaved changes come first: "Don't save" moves on to the next (it closes nothing yet).
             var questions = new List<string>();
@@ -872,6 +943,7 @@ public static class SelfTest
                 await Task.Delay(100);
             }
             await closingWindow;
+            App.Settings.ReopenFiles = true;
             check("closing the window asks about a clean tab whose file was just deleted, and canceling keeps it open",
                 askedWindow && !doc.IsDirty && !doc.IsClosed && window.Documents.Contains(doc),
                 $"asked={askedWindow} dirty={doc.IsDirty} closed={doc.IsClosed} before: {string.Join(" | ", questions)}");
@@ -887,6 +959,7 @@ public static class SelfTest
         {
             OpenDialog(root)?.Hide();
             window.SuppressDialogs = true;
+            App.Settings.ReopenFiles = true;
         }
         if (!doc.IsClosed) await window.CloseDocumentAsync(doc);
     }
@@ -895,7 +968,8 @@ public static class SelfTest
     /// The files open when markdowny closes open again at the next start, through the session file and
     /// its copies (written and read as the app does, so the trimmed build is checked too). A file that
     /// can't be found then is offered from the copy of its saved text: kept, it opens in a tab that
-    /// says so and saves to its old path; not kept, the copy is deleted.
+    /// says so and saves to its old path; not kept, the copy is deleted. Hot exit: closing asks
+    /// nothing, and unsaved changes and Untitled tabs come back, also after a crash.
     /// </summary>
     private static async Task CheckSessionAsync(MainWindow window, string folder, Action<string, bool, string> check)
     {
@@ -912,7 +986,7 @@ public static class SelfTest
         await window.OpenFileAsync(keptPath);
         var gone = (await window.OpenFileAsync(gonePath))!;
         await window.OpenFileAsync(droppedPath);
-        gone.TextEditor.AddLine(0, "unsaved"); // Not kept: the copy is the text as last saved.
+        gone.TextEditor.AddLine(0, "unsaved"); // Kept apart: the copy is the text as last saved, and the change comes back on top.
         await WaitUntil(() => gone.IsDirty, TimeSpan.FromSeconds(5));
         await window.OpenFileAsync(keptPath); // Selected at closing.
         await window.SaveSessionAsync();
@@ -952,9 +1026,9 @@ public static class SelfTest
             window.SuppressDialogs = true;
         }
         var restoredGone = Find(gonePath);
-        check("a file from last time that can't be found is named, and its copy is kept unless the user says not to",
-            !question.StartsWith("not asked", StringComparison.Ordinal) && restoredGone is not null && restoredGone.GetText().Replace("\r\n", "\n") == "# Gone\nlast saved\n"
-                && !restoredGone.IsDirty && restoredGone.HasDiskConflict && restoredGone.ChangedOnDiskMessage.Contains("copy", StringComparison.Ordinal),
+        check("a file from last time that can't be found is named, and its copy is kept with its unsaved change unless the user says not to",
+            !question.StartsWith("not asked", StringComparison.Ordinal) && restoredGone is not null && restoredGone.GetText().Replace("\r\n", "\n") == "unsaved\n# Gone\nlast saved\n"
+                && restoredGone.IsDirty && restoredGone.HasDiskConflict && restoredGone.ChangedOnDiskMessage.Contains("copy", StringComparison.Ordinal),
             $"{question} :: {Escape(restoredGone?.GetText() ?? "no tab")} bar={restoredGone?.HasDiskConflict}");
         var tabs = window.Documents.ToList();
         var restoredOrder = new[] { keptPath, gonePath, droppedPath }.Select(p => tabs.FindIndex(d => string.Equals(d.FilePath, p, StringComparison.OrdinalIgnoreCase))).ToArray();
@@ -962,14 +1036,15 @@ public static class SelfTest
             restoredOrder[0] >= 0 && restoredOrder[0] < restoredOrder[1] && restoredOrder[1] < restoredOrder[2] && window.ActiveDocument?.FilePath == keptPath,
             $"order={string.Join(",", restoredOrder)} active={window.ActiveDocument?.DisplayName}");
 
-        // Closing again doesn't remember a file that is still missing: closing asked about it already.
+        // Closing again still remembers a file that is missing, with its copy: closing asked nothing.
         await window.SaveSessionAsync();
         session = store.Load();
-        check("a file that can't be found at closing isn't remembered",
-            !session.Files.Any(f => string.Equals(f.Path, gonePath, StringComparison.OrdinalIgnoreCase)) && session.Files.Any(f => string.Equals(f.Path, droppedPath, StringComparison.OrdinalIgnoreCase)),
+        var stillGone = session.Files.FirstOrDefault(f => string.Equals(f.Path, gonePath, StringComparison.OrdinalIgnoreCase));
+        check("a file that can't be found at closing is remembered with its copy",
+            stillGone is not null && store.ReadCopy(stillGone) is not null && session.Files.Any(f => string.Equals(f.Path, droppedPath, StringComparison.OrdinalIgnoreCase)),
             string.Join(" ", session.Files.Select(f => Path.GetFileName(f.Path))));
         var recreated = await window.SaveAsync(restoredGone!);
-        check("the kept copy saves to the file's old path", recreated && File.Exists(gonePath) && (await File.ReadAllTextAsync(gonePath)).Replace("\r\n", "\n") == "# Gone\nlast saved\n",
+        check("the kept copy saves to the file's old path", recreated && File.Exists(gonePath) && (await File.ReadAllTextAsync(gonePath)).Replace("\r\n", "\n") == "unsaved\n# Gone\nlast saved\n",
             $"saved={recreated}");
 
         // Next start: another file is gone, and the user doesn't keep its copy.
@@ -989,14 +1064,17 @@ public static class SelfTest
             OpenDialog(root)?.Hide();
             window.SuppressDialogs = true;
         }
+        // Let go of by the next session save, which leaves it out.
+        await window.SaveSessionAsync();
         check("a copy the user doesn't keep opens no tab and is deleted",
             declined && Find(droppedPath) is null && Find(keptPath) is not null && store.ReadCopy(droppedEntry) is null,
             $"declined={declined} tab={Find(droppedPath) is not null} copy={store.ReadCopy(droppedEntry) is not null}");
         await CloseAllAsync();
 
         // Closing the window at the "File not found" question (Alt+F4, say) answers it as Keep and waits
-        // for the restore to finish before asking about unsaved changes, so the session saved at closing
-        // would still list the file, and its copy isn't deleted.
+        // for the restore to finish before saving the session, so the session still lists the file,
+        // and its copy isn't deleted. Nothing else is asked, though an Untitled tab has unsaved text.
+        await File.WriteAllTextAsync(gonePath, "# Gone\nlast saved\n");
         await window.OpenFileAsync(keptPath);
         await window.OpenFileAsync(gonePath);
         await window.SaveSessionAsync();
@@ -1007,18 +1085,21 @@ public static class SelfTest
         await WaitUntil(() => unsaved.IsLoaded, TimeSpan.FromSeconds(5));
         unsaved.TextEditor.SetLineText(0, "unsaved");
         await WaitUntil(() => unsaved.IsDirty, TimeSpan.FromSeconds(5));
-        bool keepAsked, closeAsked = false, tabFirst = false;
+        bool keepAsked, closeReady = false, tabFirst = false, otherAsked = false;
         window.SuppressDialogs = false;
         try
         {
             var restoring = window.RestoreSessionAsync();
             keepAsked = await WaitUntil(() => OpenDialog(root) is { } d && DialogText(d).Contains("session-gone.md", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
-            var closing = window.CloseWindowAsync();
-            // The save prompt's title is the app's name; canceling it keeps the window open.
-            closeAsked = await WaitUntil(() => OpenDialog(root)?.Title as string == "markdowny", TimeSpan.FromSeconds(5));
+            var keepQuestion = OpenDialog(root);
+            var closing = window.PrepareToCloseAsync();
+            // Nothing more is asked: the question about the missing file was answered by closing (it
+            // may still be in the tree while it closes).
+            otherAsked = await WaitUntil(() => OpenDialog(root) is { } d && d != keepQuestion, TimeSpan.FromSeconds(2));
+            if (OpenDialog(root) is { } other && other != keepQuestion) other.Hide();
+            closeReady = await closing;
             tabFirst = Find(gonePath) is not null;
-            OpenDialog(root)?.Hide();
-            await Task.WhenAll(restoring, closing);
+            await restoring;
         }
         finally
         {
@@ -1026,10 +1107,16 @@ public static class SelfTest
             window.SuppressDialogs = true;
         }
         var keptGone = Find(gonePath);
-        check("closing at the question about a missing file keeps its copy, and opens its tab before asking about unsaved changes",
-            keepAsked && closeAsked && tabFirst && keptGone is not null && keptGone.GetText().Replace("\r\n", "\n") == "# Gone\nlast saved\n" && store.ReadCopy(goneEntry) is not null,
-            $"asked={keepAsked} close asked={closeAsked} tab first={tabFirst} copy={store.ReadCopy(goneEntry) is not null} :: {Escape(keptGone?.GetText() ?? "no tab")}");
+        session = store.Load();
+        var savedGone = session.Files.FirstOrDefault(f => string.Equals(f.Path, gonePath, StringComparison.OrdinalIgnoreCase));
+        check("closing at the question about a missing file keeps its copy in the session, and asks nothing else",
+            keepAsked && closeReady && !otherAsked && tabFirst && keptGone is not null && keptGone.GetText().Replace("\r\n", "\n") == "# Gone\nlast saved\n"
+                && savedGone is not null && store.ReadCopy(savedGone) is not null && store.ReadCopy(goneEntry) is not null,
+            $"asked={keepAsked} ready={closeReady} other asked={otherAsked} tab first={tabFirst} in session={savedGone is not null} :: {Escape(keptGone?.GetText() ?? "no tab")}");
         await window.CloseDocumentAsync(unsaved);
+        await CloseAllAsync();
+
+        await CheckHotExitAsync(window, keptPath, check);
         await CloseAllAsync();
 
         // Turned off in Settings: nothing reopens, and closing deletes the last session and its copies.
@@ -1056,6 +1143,81 @@ public static class SelfTest
             App.Settings.ReopenFiles = true;
         }
         await CloseAllAsync();
+    }
+
+    /// <summary>
+    /// Hot exit: closing asks nothing, and a file's unsaved changes and an Untitled tab come back at the
+    /// next start; a file changed on disk meanwhile comes back with the changes and the changed-on-disk
+    /// bar. The session is also saved a few seconds after an edit, so a crash loses at most that much.
+    /// A restart is stood in for by pausing session saves, closing the tabs, and restoring.
+    /// </summary>
+    private static async Task CheckHotExitAsync(MainWindow window, string keptPath, Action<string, bool, string> check)
+    {
+        var store = App.Session!;
+        var root = window.Content.XamlRoot;
+        DocumentView? Find(string path) => window.Documents.FirstOrDefault(d => string.Equals(d.FilePath, path, StringComparison.OrdinalIgnoreCase));
+        DocumentView? FindDraft() => window.Documents.FirstOrDefault(d => d.FilePath is null && d.GetText().Contains("an untitled draft", StringComparison.Ordinal));
+        async Task RestartAsync()
+        {
+            window.PauseSessionSaves();
+            foreach (var view in window.Documents.Where(d => d.FilePath is not null || d.GetText().Length > 0).ToList()) await window.CloseDocumentAsync(view);
+            await window.RestoreSessionAsync();
+        }
+
+        await File.WriteAllTextAsync(keptPath, "# Kept\n");
+        var edited = (await window.OpenFileAsync(keptPath))!;
+        edited.TextEditor.AddLine(0, "unsaved edit");
+        var dirty = await WaitUntil(() => edited.IsDirty, TimeSpan.FromSeconds(5));
+        var draft = window.NewDocument();
+        await WaitUntil(() => draft.IsLoaded, TimeSpan.FromSeconds(5));
+        draft.TextEditor.SetLineText(0, "an untitled draft");
+        await WaitUntil(() => draft.IsDirty, TimeSpan.FromSeconds(5));
+        var editedText = edited.GetText();
+
+        bool ready, asked;
+        window.SuppressDialogs = false;
+        try
+        {
+            var preparing = window.PrepareToCloseAsync();
+            asked = await WaitUntil(() => OpenDialog(root) is not null, TimeSpan.FromSeconds(2));
+            OpenDialog(root)?.Hide();
+            ready = await preparing;
+        }
+        finally
+        {
+            OpenDialog(root)?.Hide();
+            window.SuppressDialogs = true;
+        }
+        await RestartAsync();
+        var back = Find(keptPath);
+        var draftBack = FindDraft();
+        check("hot exit: closing asks nothing, and unsaved changes and Untitled tabs come back at the next start",
+            dirty && ready && !asked && back is { IsDirty: true, HasDiskConflict: false } && back.GetText() == editedText && draftBack is { IsDirty: true }
+                && await File.ReadAllTextAsync(keptPath) == "# Kept\n",
+            $"ready={ready} asked={asked} back={Escape(back?.GetText() ?? "no tab")} dirty={back?.IsDirty} bar={back?.HasDiskConflict} draft={draftBack is not null}");
+
+        // Changed by another program while markdowny was closed: the changes come back, and the bar offers the new version.
+        await window.SaveSessionAsync();
+        window.PauseSessionSaves();
+        foreach (var view in window.Documents.Where(d => d.FilePath is not null || d.GetText().Length > 0).ToList()) await window.CloseDocumentAsync(view);
+        await File.WriteAllTextAsync(keptPath, "# Kept\nchanged elsewhere\n");
+        await window.RestoreSessionAsync();
+        var conflicted = Find(keptPath);
+        check("hot exit: a file changed while markdowny was closed comes back with the unsaved changes and the changed-on-disk bar",
+            conflicted is { IsDirty: true, HasDiskConflict: true } && conflicted.GetText() == editedText,
+            $"{Escape(conflicted?.GetText() ?? "no tab")} dirty={conflicted?.IsDirty} bar={conflicted?.HasDiskConflict}");
+
+        // A crash: nothing is closed, but the session saved a few seconds after the edit has it.
+        conflicted?.TextEditor.AddLine(0, "typed just before a crash");
+        var savedSoon = await WaitUntil(() => store.Load().Files.Any(f => string.Equals(f.Path, keptPath, StringComparison.OrdinalIgnoreCase)
+            && store.ReadUnsaved(f)?.Contains("typed just before a crash", StringComparison.Ordinal) == true), TimeSpan.FromSeconds(15));
+        check("hot exit: the session is saved a few seconds after an edit, so a crash keeps it", savedSoon, $"files={store.Load().Files.Count}");
+
+        // Clean up: the file as it was, and no unsaved tabs left for later checks.
+        window.PauseSessionSaves();
+        foreach (var view in window.Documents.Where(d => d.FilePath is not null || d.GetText().Length > 0).ToList()) await window.CloseDocumentAsync(view);
+        await File.WriteAllTextAsync(keptPath, "# Kept\n");
+        await window.SaveSessionAsync();
     }
 
     /// <summary>A dialog's text, whether its content is a string or a text block (scrolled or not).</summary>
