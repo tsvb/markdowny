@@ -36,6 +36,11 @@ public sealed partial class DocumentView : UserControl
     private readonly DispatcherTimer _analysisTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly DispatcherTimer _autoSaveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _diskCheckTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    // In a long document, typing in the find box searches once typing pauses.
+    private readonly DispatcherTimer _findTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+
+    /// <summary>Documents with at least this many lines search as you type only after a pause.</summary>
+    internal const int SearchPauseLines = 20_000;
     private readonly PreviewHost _preview;
     /// <summary>The changed-on-disk bar's title and message from the XAML, shown again after a deletion or a failed reload replaced them.</summary>
     private readonly string _changedOnDiskTitle;
@@ -56,12 +61,14 @@ public sealed partial class DocumentView : UserControl
     private int _caretLine;
     private bool _closed;
     private bool _isActive;
-    private bool _previewStale;
+    private bool _analysisStale;
     /// <summary>Changes on every edit or load, so analysis results for older text are dropped.</summary>
     private int _textVersion;
     private int _outlineVersion = -1;
     /// <summary>Cancels the running analysis when the text changes: its result would be dropped anyway.</summary>
     private CancellationTokenSource? _analysis;
+    // The last parse, so the next one only parses around the edit (see MarkdownSnapshot).
+    private MarkdownSnapshot? _markdown;
     /// <summary>Kept so their change events keep coming: high contrast turned on or off, and Windows' text size.</summary>
     private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
@@ -132,6 +139,7 @@ public sealed partial class DocumentView : UserControl
 
         _analysisTimer.Tick += (_, _) => { _analysisTimer.Stop(); Analyze(); };
         _autoSaveTimer.Tick += (_, _) => { _autoSaveTimer.Stop(); AutoSaveRequested?.Invoke(this, EventArgs.Empty); };
+        _findTimer.Tick += (_, _) => StartSearch();
         _diskCheckTimer.Tick += (_, _) => { _diskCheckTimer.Stop(); SafeAsync.Run(CheckDiskAsync); };
         ChangedOnDiskBar.CloseButtonClick += (_, _) => SafeAsync.Run(KeepMyVersionAsync);
 
@@ -473,7 +481,9 @@ public sealed partial class DocumentView : UserControl
         Editor.IsEnabled = false;
         StopWatching();
         _analysis?.Cancel();
+        _markdown = null;
         _analysisTimer.Stop();
+        _findTimer.Stop();
         _autoSaveTimer.Stop();
         _diskCheckTimer.Stop();
 
@@ -713,6 +723,11 @@ public sealed partial class DocumentView : UserControl
     public void ApplySettings(AppSettings settings)
     {
         _settings = settings;
+        // Only a pane turned on needs analysis (fonts and the like don't), and only in this tab
+        // if it is the selected one: other tabs catch up when they are selected.
+        var needsAnalysis = (settings.ShowPreview && !_previewShown) || (settings.ShowOutline && !_outlineShown);
+        _previewShown = settings.ShowPreview;
+        _outlineShown = settings.ShowOutline;
         Editor.FontFamily = new FontFamily(settings.FontFamily);
         var textScale = _uiSettings.TextScaleFactor;
         Editor.FontSize = (int)Math.Round(settings.FontSize * textScale);
@@ -732,10 +747,21 @@ public sealed partial class DocumentView : UserControl
         PreviewColumn.Width = settings.ShowPreview ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
         PreviewBorder.Visibility = settings.ShowPreview ? Visibility.Visible : Visibility.Collapsed;
 
-        // Analysis renders the outline and preview for the new settings.
-        _analysisTimer.Stop();
-        _analysisTimer.Start();
+        if (!needsAnalysis) return;
+        if (IsActive)
+        {
+            _analysisTimer.Stop();
+            _analysisTimer.Start();
+        }
+        else
+        {
+            _analysisStale = true;
+        }
     }
+
+    // The panes shown when the settings were last applied.
+    private bool _previewShown;
+    private bool _outlineShown;
 
     public void ApplyTheme(ElementTheme theme)
     {
@@ -787,7 +813,7 @@ public sealed partial class DocumentView : UserControl
         }
         else
         {
-            _previewStale = true;
+            _analysisStale = true;
         }
     }
 
@@ -1030,30 +1056,27 @@ public sealed partial class DocumentView : UserControl
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var version = _textVersion;
         var text = Editor.GetText();
-        _analysisTimer.Interval = AnalysisDelayFor(text.Length);
         var render = _settings.ShowPreview && IsActive;
         // The outline is also needed with only the preview shown: it scrolls the preview to the caret's heading.
         var outline = _settings.ShowPreview || _settings.ShowOutline;
         _analysis?.Cancel();
         var cancellation = _analysis = new CancellationTokenSource();
         var token = cancellation.Token;
+        var previous = _markdown;
         var uiTime = stopwatch.Elapsed;
+        var workStarted = System.Diagnostics.Stopwatch.GetTimestamp();
 
         DocumentStats stats;
-        RenderedMarkdown? rendered;
-        IReadOnlyList<OutlineItem>? headings;
+        MarkdownSnapshot? snapshot;
         try
         {
-            (stats, rendered, headings) = await Task.Run(() =>
+            (stats, snapshot) = await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
                 var stats = DocumentStats.Compute(text);
-                if (render)
-                {
-                    var result = MarkdownRenderer.Render(text, token);
-                    return (stats, result, result.Outline);
-                }
-                return (stats, (RenderedMarkdown?)null, outline ? MarkdownRenderer.BuildOutline(text) : null);
+                // Parsed only around the edit when it can be (see MarkdownSnapshot), so the outline
+                // comes from the same parse as the preview, even with the preview hidden.
+                return (stats, render || outline ? MarkdownSnapshot.Update(previous, text, token) : null);
             }, token);
         }
         catch (OperationCanceledException)
@@ -1066,9 +1089,21 @@ public sealed partial class DocumentView : UserControl
             if (_analysis == cancellation) _analysis = null;
             cancellation.Dispose();
         }
-        if (_closed || version != _textVersion) return;
+        if (_closed) return;
+        // Kept even if the text changed meanwhile: the next analysis starts from the closest version.
+        if (snapshot is not null) _markdown = snapshot;
+        // The pause before the next analysis: longer when analysis takes long, so a large document
+        // that has to be parsed whole isn't parsed again at every short pause in typing.
+        _analysisTimer.Interval = AnalysisDelayFor(System.Diagnostics.Stopwatch.GetElapsedTime(workStarted));
+        if (version != _textVersion) return;
         AnalysisWorkerDoneAt = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (rendered is not null) LastMarkdownTimes = (rendered.ParseTime, rendered.RenderTime);
+        var rendered = render ? snapshot?.Rendered : null;
+        var headings = snapshot?.Rendered.Outline;
+        if (rendered is not null)
+        {
+            LastMarkdownTimes = (rendered.ParseTime, rendered.RenderTime);
+            LastAnalysisWasIncremental = snapshot!.WasIncremental;
+        }
 
         stopwatch.Restart();
         Stats = stats;
@@ -1081,7 +1116,7 @@ public sealed partial class DocumentView : UserControl
         }
         // The tab may have lost the selection while the text was rendered (several files opened in a row).
         var show = rendered is not null && IsActive;
-        _previewStale = _settings.ShowPreview && !show;
+        _analysisStale = _settings.ShowPreview && !show;
         if (show) _ = RefreshPreviewAsync(rendered!);
         StatusChanged?.Invoke(this, EventArgs.Empty);
         LastAnalysisUiTime = uiTime + stopwatch.Elapsed;
@@ -1091,12 +1126,16 @@ public sealed partial class DocumentView : UserControl
     internal long AnalysisStartedAt { get; private set; }
     internal long AnalysisWorkerDoneAt { get; private set; }
 
+    /// <summary>Whether the last analysis that rendered parsed only around the edit (used by the self-test).</summary>
+    internal bool LastAnalysisWasIncremental { get; private set; }
+
     /// <summary>
-    /// The pause in typing before analysis: 350 ms, and longer for documents over 500,000
-    /// characters (up to 1 second), so long documents aren't re-rendered at every short pause.
+    /// The pause in typing before analysis, from how long the last analysis took: 350 ms, and up to
+    /// 1 second when it took over 150 ms, so a document that must be parsed whole isn't parsed
+    /// again at every short pause.
     /// </summary>
-    internal static TimeSpan AnalysisDelayFor(int length) =>
-        TimeSpan.FromMilliseconds(Math.Min(1000, 350 + (Math.Max(0, length - 500_000) / 4000)));
+    internal static TimeSpan AnalysisDelayFor(TimeSpan lastAnalysis) =>
+        TimeSpan.FromMilliseconds(Math.Clamp(200 + lastAnalysis.TotalMilliseconds, 350, 1000));
 
     /// <summary>
     /// Whether this is the selected tab. A tab that isn't selected doesn't render its preview (or
@@ -1109,7 +1148,7 @@ public sealed partial class DocumentView : UserControl
         {
             if (_isActive == value) return;
             _isActive = value;
-            if (value && _previewStale) Analyze();
+            if (value && _analysisStale) Analyze();
         }
     }
 
@@ -1264,6 +1303,12 @@ public sealed partial class DocumentView : UserControl
             ShowFind(replace: false);
             return;
         }
+        if (_findTimer.IsEnabled)
+        {
+            // Typed, and the search hasn't run yet: go to the nearest match, as it would have.
+            StartSearch();
+            return;
+        }
         var state = EditorAdapter.GetState(Editor);
         // Forward from the end of the selection, so a selected match moves on; back from its start.
         GoToMatch(backwards ? state.SelectionStart : state.SelectionEnd, backwards);
@@ -1272,6 +1317,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Searches again for the find bar's query (typing in it, or a toggle) and selects the nearest match.</summary>
     private void StartSearch()
     {
+        _findTimer.Stop();
         _searchResults = null;
         var query = CurrentQuery;
         if (query.Pattern.Length == 0)
@@ -1341,13 +1387,24 @@ public sealed partial class DocumentView : UserControl
 
     private void CloseFind()
     {
+        _findTimer.Stop();
         FindBar.Visibility = Visibility.Collapsed;
         Editor.EndSearch();
         _searchResults = null;
         FocusEditor();
     }
 
-    private void FindBox_TextChanged(object sender, TextChangedEventArgs e) => StartSearch();
+    /// <summary>Searches as the query is typed; in a long document, once typing pauses.</summary>
+    private void FindBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (Editor.NumberOfLines < SearchPauseLines || FindBox.Text.Length == 0)
+        {
+            StartSearch();
+            return;
+        }
+        _findTimer.Stop();
+        _findTimer.Start();
+    }
 
     private void FindOptions_Click(object sender, RoutedEventArgs e) => StartSearch();
 
@@ -1394,6 +1451,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Replaces the selected match and selects the next; when no match is selected, goes to the next one.</summary>
     internal void ReplaceNext()
     {
+        if (_findTimer.IsEnabled) StartSearch(); // The query was typed and not searched for yet.
         var query = CurrentQuery;
         if (query.Pattern.Length == 0) return;
         if (Editor.IsReadOnly)
@@ -1416,6 +1474,7 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Replaces every match as one undo step.</summary>
     internal void ReplaceAll()
     {
+        if (_findTimer.IsEnabled) StartSearch(); // The query was typed and not searched for yet.
         var query = CurrentQuery;
         if (query.Pattern.Length == 0) return;
         if (Editor.IsReadOnly)

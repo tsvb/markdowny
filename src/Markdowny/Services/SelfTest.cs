@@ -1771,6 +1771,32 @@ public static class SelfTest
         _ = PreviewScripts.JsString(html);
         Perf("edit: encoding the HTML for the page", $"{encode.ElapsedMilliseconds} ms ({html.Length / 1024} KB of HTML)");
 
+        // Typing in a paragraph halfway down parses only the blocks around the edit (MarkdownSnapshot).
+        var paragraph = view.TextEditor.NumberOfLines / 2;
+        while (paragraph < view.TextEditor.NumberOfLines - 1 && !view.TextEditor.GetLineText(paragraph).StartsWith("Some *emphasis*", StringComparison.Ordinal)) paragraph++;
+        await Task.Delay(1000); // Past the pause that follows a whole-document parse.
+        stall = new UiStallMeter();
+        gcPauseBefore = GC.GetTotalPauseDuration();
+        stopwatch.Restart();
+        editAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        view.TextEditor.SetLineText(paragraph, view.TextEditor.GetLineText(paragraph) + " zqxtyped");
+        var typed = await WaitUntilAsync(async () =>
+            (await view.Preview.EvaluateAsync("document.getElementById('content').textContent.indexOf('zqxtyped') >= 0")) == "true", TimeSpan.FromSeconds(60));
+        Perf("typing: edit to preview updated", typed ? $"{stopwatch.ElapsedMilliseconds} ms" : "timed out");
+        if (typed)
+        {
+            Perf("typing: stages after the edit", $"analysis starts {At(view.AnalysisStartedAt)}, Markdown rendered {At(view.AnalysisWorkerDoneAt)}, " +
+                $"script built {At(view.Preview.ScriptBuiltAt)}, page updated {At(view.Preview.RenderDoneAt)}");
+            await Task.Delay(1000);
+            longest = stall.Stop();
+            Perf("typing: longest UI stall", $"{longest:0} ms");
+            Perf("typing: Markdown parse, render", $"{view.LastMarkdownTimes.Parse.TotalMilliseconds:0} ms, {view.LastMarkdownTimes.Render.TotalMilliseconds:0} ms");
+            Perf("typing: preview update sent", view.Preview.LastUpdate);
+            Perf("typing: garbage collection pauses", $"{(GC.GetTotalPauseDuration() - gcPauseBefore).TotalMilliseconds:0} ms");
+        }
+        check("typing in a paragraph of a large document parses only around the edit", typed && view.LastAnalysisWasIncremental,
+            $"line {paragraph}, shown={typed}, incremental={view.LastAnalysisWasIncremental}");
+
         // Typing again while the worker renders cancels that render; the preview shows the newer text.
         var cancelledBefore = view.CancelledAnalysisCount;
         var startedBefore = view.AnalysisStartedAt;

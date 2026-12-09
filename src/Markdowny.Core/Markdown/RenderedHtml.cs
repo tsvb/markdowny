@@ -118,6 +118,16 @@ internal sealed class HtmlNesting
     /// <summary>Everything opened so far has been closed.</summary>
     public bool IsClosed => !Failed && _open.Count == 0 && _rawTextEnd is null && !_inComment && !_plaintext;
 
+    /// <summary>Forgets everything read, to read unrelated HTML.</summary>
+    public void Reset()
+    {
+        _open.Clear();
+        _rawTextEnd = null;
+        _inComment = false;
+        _plaintext = false;
+        Failed = false;
+    }
+
     /// <summary>Reads the next piece of HTML, which follows the pieces read before.</summary>
     public void Scan(ReadOnlySpan<char> html)
     {

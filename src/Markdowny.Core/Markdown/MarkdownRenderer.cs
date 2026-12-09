@@ -150,6 +150,13 @@ public static class MarkdownRenderer
     /// </summary>
     private static RenderedHtml RenderGrouped(MarkdownDocument document, int capacity)
     {
+        var (buffer, length, blockEnds) = RenderBlocks(document, capacity);
+        return Group(buffer, length, blockEnds);
+    }
+
+    /// <summary>Renders the document's HTML once, noting where each top-level block's HTML ends.</summary>
+    internal static (char[] Buffer, int Length, List<int> BlockEnds) RenderBlocks(MarkdownDocument document, int capacity)
+    {
         var writer = new CharBufferWriter(capacity);
         var renderer = new HtmlRenderer(writer);
         Pipeline.Setup(renderer);
@@ -160,9 +167,12 @@ public static class MarkdownRenderer
         };
         renderer.Render(document);
         writer.Flush();
+        return (writer.Buffer, writer.Length, blockEnds);
+    }
 
-        var buffer = writer.Buffer;
-        var length = writer.Length;
+    /// <summary>Groups the blocks so that each group closes every element it opens (see <see cref="RenderedHtml"/>).</summary>
+    internal static RenderedHtml Group(char[] buffer, int length, List<int> blockEnds)
+    {
         var nesting = new HtmlNesting();
         var starts = new List<int>(blockEnds.Count);
         var groupStart = 0;
@@ -189,7 +199,7 @@ public static class MarkdownRenderer
     private static RenderedMarkdown TooDeeplyNested(IReadOnlyList<OutlineItem> outline) =>
         new(TooDeeplyNestedNotice, outline) { IsTooDeeplyNested = true };
 
-    private static IReadOnlyList<OutlineItem> BuildOutline(MarkdownDocument document)
+    internal static IReadOnlyList<OutlineItem> BuildOutline(MarkdownDocument document)
     {
         var items = new List<OutlineItem>();
         foreach (var heading in document.Descendants<HeadingBlock>())
