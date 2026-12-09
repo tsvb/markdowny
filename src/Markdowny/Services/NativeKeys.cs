@@ -55,7 +55,46 @@ internal static class NativeKeys
     public static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll")]
-    public static extern bool SetForegroundWindow(nint window);
+    private static extern bool SetForegroundWindow(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint attach, uint attachTo, bool join);
+
+    /// <summary>
+    /// Brings <paramref name="window"/> to the front. Windows lets only the foreground process do
+    /// that, so this joins the foreground window's input queue for the moment, and if that isn't
+    /// enough, presses Alt first, which also lifts the lock. Returns whether it is in front.
+    /// </summary>
+    public static bool BringToFront(nint window)
+    {
+        if (GetForegroundWindow() == window) return true;
+        var foreground = GetForegroundWindow();
+        var theirs = foreground == 0 ? 0 : GetWindowThreadProcessId(foreground, out _);
+        var ours = GetCurrentThreadId();
+        var attached = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true);
+        try
+        {
+            BringWindowToTop(window);
+            SetForegroundWindow(window);
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(ours, theirs, false);
+        }
+        if (GetForegroundWindow() == window) return true;
+        Press(VirtualKey.Menu);
+        SetForegroundWindow(window);
+        return GetForegroundWindow() == window;
+    }
 
     /// <summary>Presses <paramref name="key"/> with <paramref name="modifiers"/> held, then lets them all go.</summary>
     /// <returns>Whether Windows took every key event.</returns>

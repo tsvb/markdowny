@@ -178,7 +178,9 @@ public static class SelfTest
                 // Shortcuts while the preview has the focus: a real key press, through Windows' input
                 // queue, reaches the WebView2's browser process first. Ctrl+Tab runs once, not twice.
                 var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-                NativeKeys.SetForegroundWindow(hwnd);
+                var foregroundBefore = NativeKeys.GetForegroundWindow();
+                window.Activate();
+                NativeKeys.BringToFront(hwnd);
                 previewDoc.Preview.FocusTarget?.Focus(FocusState.Keyboard);
                 var previewFocused = await WaitUntil(
                     () => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot) is WebView2, TimeSpan.FromSeconds(3));
@@ -201,7 +203,7 @@ public static class SelfTest
                 else
                 {
                     Check("preview takes the keyboard focus in the foreground window", false,
-                        $"focused={previewFocused} foreground={foreground} focus is {Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot)?.GetType().Name ?? "nothing"}");
+                        $"focused={previewFocused} foreground={foreground} (window {hwnd:X}, foreground was {foregroundBefore:X}, is {NativeKeys.GetForegroundWindow():X}) focus is {Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot)?.GetType().Name ?? "nothing"}");
                 }
                 var imageLoaded = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
                 Check("preview loads relative image", imageLoaded, await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return i ? i.src + ' complete=' + i.complete + ' w=' + i.naturalWidth + ' base=' + document.baseURI : 'no image';})()"));
