@@ -175,7 +175,8 @@ public static class SelfTest
                 var hasContent = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("document.querySelectorAll('#content h1, #content table').length") == "2", TimeSpan.FromSeconds(5));
                 Check("preview renders heading and table", hasContent);
                 // The page says what language it is in: here, the one Windows displays.
-                var expectedLang = System.Text.Json.JsonSerializer.Serialize(Core.Markdown.DocumentLanguage.Default ?? string.Empty);
+                // ExecuteScriptAsync returns JSON: a quoted string (a valid tag needs no escaping).
+                var expectedLang = $"\"{Core.Markdown.DocumentLanguage.Default}\"";
                 var lang = await previewDoc.Preview.EvaluateAsync("document.documentElement.lang");
                 Check("preview page has the display language", lang == expectedLang, $"{lang}, expected {expectedLang}");
                 var exported = await previewDoc.BuildExportHtmlAsync();
