@@ -603,6 +603,8 @@ public sealed partial class MainWindow : Window
     private void UpdateTab(TabViewItem tab, DocumentView view)
     {
         tab.Header = view.IsDirty ? $"{view.DisplayName} •" : view.DisplayName;
+        // The dot means nothing read aloud: say it.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(tab, view.IsDirty ? $"{view.DisplayName}, unsaved changes" : view.DisplayName);
         ToolTipService.SetToolTip(tab, view.FilePath ?? view.DisplayName);
         if (view == ActiveDocument) UpdateTitle();
     }
@@ -627,6 +629,7 @@ public sealed partial class MainWindow : Window
         StatsText.Text = $"{stats.Words:N0} words · {stats.Characters:N0} characters{minutes}";
         var mixed = view.Format.HadMixedLineEndings;
         LineEndingButton.Content = mixed ? $"{view.LineEnding} (mixed)" : view.LineEnding.ToString();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LineEndingButton, $"Line endings: {LineEndingButton.Content}");
         ToolTipService.SetToolTip(LineEndingButton, mixed
             ? $"This file has mixed line endings. Saving it will use {view.LineEnding} on every line."
             : "Line endings");
@@ -791,6 +794,11 @@ public sealed partial class MainWindow : Window
             (true, false, false, Minus or VirtualKey.Subtract) => () => Zoom(-10),
             (true, false, false, VirtualKey.Number0) => () => Zoom(0),
             (true, false, false, Comma) => () => Settings_Click(this, new RoutedEventArgs()),
+            // The way between the outline, the editor, and the preview from the keyboard (Tab indents in the editor).
+            (false, false, false, VirtualKey.F6) => () => ActiveDocument?.FocusNextPane(backwards: false),
+            (false, true, false, VirtualKey.F6) => () => ActiveDocument?.FocusNextPane(backwards: true),
+            // To the menus, as in other Windows apps (Alt shows their access keys).
+            (false, false, false, VirtualKey.F10) => () => FocusMenu(),
             _ => null,
         };
     }
@@ -805,9 +813,19 @@ public sealed partial class MainWindow : Window
         Tabs.SelectedIndex = (Tabs.SelectedIndex + step + count) % count;
     }
 
+    /// <summary>The menu bar (used by the self-test).</summary>
+    internal MenuBar Menu => AppMenu;
+
+    private void FocusMenu()
+    {
+        if (AppMenu.Items.FirstOrDefault() is { } first) first.Focus(FocusState.Keyboard);
+    }
+
     private void Format(Func<EditorState, LineEdit?> command)
     {
         if (ActiveDocument is not { } view) return;
+        // Ctrl+B in the find box, say, is not for the document behind it.
+        if (FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox box && box != view.InputBox) return;
         view.Run(command);
         view.FocusEditor();
     }

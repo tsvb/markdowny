@@ -10,6 +10,8 @@ using Markdowny.Services;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -21,7 +23,13 @@ namespace Markdowny.Views;
 
 /// <summary>A row in the outline pane.</summary>
 /// <param name="Opacity">Headings below the top two levels are dimmer, so the document's main sections stand out.</param>
-public sealed record OutlineRow(string Title, int Line, Thickness Indent, Windows.UI.Text.FontWeight Weight, double Opacity);
+public sealed record OutlineRow(string Title, int Line, Thickness Indent, Windows.UI.Text.FontWeight Weight, double Opacity, int Level)
+{
+    /// <summary>What a screen reader says for the row: "Installation, heading level 2".</summary>
+    public string AutomationName => $"{Title}, heading level {Level}";
+
+    public override string ToString() => AutomationName;
+}
 
 /// <summary>One open document: the editor plus its optional outline, preview, and find bar.</summary>
 public sealed partial class DocumentView : UserControl
@@ -55,6 +63,14 @@ public sealed partial class DocumentView : UserControl
     private int _outlineVersion = -1;
     /// <summary>Cancels the running analysis when the text changes: its result would be dropped anyway.</summary>
     private CancellationTokenSource? _analysis;
+    /// <summary>Kept so their change events keep coming: high contrast turned on or off, and Windows' text size.</summary>
+    private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
+    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
+    /// <summary>The selection when the caret last moved, and whether the text changed since (see <see cref="AnnounceSelection"/>).</summary>
+    private (TextPos Start, TextPos End) _lastSelection;
+    private bool _editedSinceSelection;
+    /// <summary>The editor control's hidden text box, which has keyboard focus while the editor does (see <see cref="InputBox"/>).</summary>
+    private TextBox? _inputBox;
 
     public DocumentView(AppSettings settings, string untitledName)
     {
@@ -80,6 +96,12 @@ public sealed partial class DocumentView : UserControl
         ApplyEditorPalette();
         // Windows switching between light and dark, or into high contrast, while the app follows it.
         ActualThemeChanged += (_, _) => ApplyEditorPalette();
+        // High contrast changes without a theme change when the app has a theme of its own.
+        _accessibility.HighContrastChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplyEditorPalette(); });
+        // Windows' "Text size" setting enlarges the editor's text too.
+        _uiSettings.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplySettings(_settings); });
+        Editor.Loaded += (_, _) => NameInputBox();
+        StateChanged += (_, _) => NameInputBox();
         // Loading a file raises StateChanged rather than TextChanged.
         StateChanged += (_, _) => UpdateEmptyHint();
         // The highlight rule marks URLs; the editor's own link underline would also take trailing punctuation.
@@ -640,7 +662,8 @@ public sealed partial class DocumentView : UserControl
     {
         _settings = settings;
         Editor.FontFamily = new FontFamily(settings.FontFamily);
-        Editor.FontSize = (int)Math.Round(settings.FontSize);
+        var textScale = _uiSettings.TextScaleFactor;
+        Editor.FontSize = (int)Math.Round(settings.FontSize * textScale);
         Editor.WordWrap = settings.WordWrap;
         Editor.ShowLineNumbers = settings.ShowLineNumbers;
         Editor.ShowWhitespaceCharacters = settings.ShowWhitespace;
@@ -649,7 +672,7 @@ public sealed partial class DocumentView : UserControl
         Editor.NumberOfSpacesForTab = settings.TabSize;
 
         // About 90 characters per line, plus room for line numbers.
-        EditorHost.MaxWidth = settings.ReadableLineWidth ? (settings.FontSize * 0.6 * 90) + 120 : double.PositiveInfinity;
+        EditorHost.MaxWidth = settings.ReadableLineWidth ? (settings.FontSize * textScale * 0.6 * 90) + 120 : double.PositiveInfinity;
 
         OutlineColumn.Width = settings.ShowOutline ? new GridLength(240) : new GridLength(0);
         OutlineList.Visibility = settings.ShowOutline ? Visibility.Visible : Visibility.Collapsed;
@@ -677,8 +700,13 @@ public sealed partial class DocumentView : UserControl
     }
 
     /// <summary>Colors the editor for the theme it shows (with "Use Windows setting", the one Windows uses).</summary>
-    private void ApplyEditorPalette() =>
-        EditorPalette.Apply(Editor, ActualTheme, new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast);
+    private void ApplyEditorPalette()
+    {
+        var highContrast = _accessibility.HighContrast;
+        // In high contrast every token is drawn in the system's text color; bold and italic remain.
+        MarkdownHighlightRule.HighContrastText = highContrast ? _uiSettings.UIElementColor(Windows.UI.ViewManagement.UIElementType.WindowText) : null;
+        EditorPalette.Apply(Editor, ActualTheme, highContrast);
+    }
 
     /// <summary>Shows rendered Markdown in the preview; if the preview fails, it says so in its place (see <see cref="PreviewHost.RenderAsync"/>).</summary>
     private Task RefreshPreviewAsync(RenderedHtml html)
@@ -721,6 +749,138 @@ public sealed partial class DocumentView : UserControl
         if (!_closed) Editor.Focus(FocusState.Programmatic);
     }
 
+    // ---------- Accessibility ----------
+
+    /// <summary>
+    /// The editor control draws its text itself and takes keys through a hidden text box, which has
+    /// the keyboard focus while the editor does. A screen reader reads that box, not the document, so
+    /// it is named here and the editor says what the caret moves onto (see <see cref="AnnounceSelection"/>).
+    /// </summary>
+    internal TextBox? InputBox => _inputBox ??= FindDescendant<TextBox>(Editor);
+
+    /// <summary>The last thing the editor told a screen reader (used by the self-test).</summary>
+    internal string? LastAnnouncement { get; private set; }
+
+    private void NameInputBox()
+    {
+        if (InputBox is not { } box) return;
+        AutomationProperties.SetName(box, $"{DisplayName}, Markdown editor");
+        AutomationProperties.SetHelpText(box, "Press F6 to move to the outline or the preview, and Ctrl+Tab to switch tabs.");
+        if (!_inputBoxHooked)
+        {
+            _inputBoxHooked = true;
+            // Arriving in the editor: which line the caret is on, and that line.
+            box.GotFocus += (_, _) =>
+            {
+                var state = EditorAdapter.GetState(Editor);
+                _lastSelection = (state.SelectionStart, state.SelectionEnd);
+                _editedSinceSelection = false;
+                Announce(CaretAnnouncement.DescribeLine(state.Lines, Caret), AutomationNotificationProcessing.All);
+            };
+        }
+    }
+
+    private bool _inputBoxHooked;
+
+    /// <summary>
+    /// Says what the caret or selection moved onto (see <see cref="CaretAnnouncement"/>), while the
+    /// editor has the focus. Moves made by typing are left to the screen reader's own echo.
+    /// </summary>
+    internal void AnnounceSelection()
+    {
+        var state = EditorAdapter.GetState(Editor);
+        var selection = (state.SelectionStart, state.SelectionEnd);
+        var before = _lastSelection;
+        var edited = _editedSinceSelection;
+        _lastSelection = selection;
+        _editedSinceSelection = false;
+        if (InputBox is not { FocusState: not FocusState.Unfocused }) return;
+        if (CaretAnnouncement.Describe(state.Lines, before, selection, edited) is { } text)
+        {
+            Announce(text, AutomationNotificationProcessing.ImportantMostRecent);
+        }
+    }
+
+    private void Announce(string text, AutomationNotificationProcessing processing)
+    {
+        LastAnnouncement = text;
+        if (InputBox is not { } box) return;
+        var peer = FrameworkElementAutomationPeer.FromElement(box) ?? FrameworkElementAutomationPeer.CreatePeerForElement(box);
+        peer?.RaiseNotificationEvent(AutomationNotificationKind.ActionCompleted, processing, text, "markdowny.caret");
+    }
+
+    /// <summary>
+    /// Moves the focus to the next pane that is shown (F6), or the previous one (Shift+F6): the
+    /// outline, the editor, and the preview, in that order, then round again. The way out of the
+    /// editor from the keyboard, where Tab indents. Returns false if there is nowhere else to go.
+    /// </summary>
+    public bool FocusNextPane(bool backwards)
+    {
+        if (_closed) return false;
+        var panes = new List<(Control Target, Func<bool> Focus)>();
+        if (_settings.ShowOutline && OutlineList.Items.Count > 0) panes.Add((OutlineList, FocusOutline));
+        panes.Add((Editor, () => Editor.Focus(FocusState.Keyboard) | (InputBox?.Focus(FocusState.Keyboard) ?? false)));
+        if (_settings.ShowPreview && _preview.FocusTarget is Control preview) panes.Add((preview, () => preview.Focus(FocusState.Keyboard)));
+        if (panes.Count < 2) return false;
+
+        var focused = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        var current = panes.FindIndex(p => IsWithin(focused, p.Target));
+        // From outside every pane (the find bar, say), F6 starts at the editor.
+        var next = current < 0
+            ? panes.FindIndex(p => p.Target == Editor)
+            : (current + (backwards ? panes.Count - 1 : 1)) % panes.Count;
+        return panes[next].Focus();
+    }
+
+    /// <summary>Which pane has the keyboard focus: "outline", "editor", "preview", or null (used by the self-test).</summary>
+    internal string? FocusedPane =>
+        FocusManager.GetFocusedElement(XamlRoot) is not DependencyObject focused ? null
+        : IsWithin(focused, OutlineList) ? "outline"
+        : IsWithin(focused, Editor) ? "editor"
+        : IsWithin(focused, PreviewBorder) ? "preview"
+        : null;
+
+    /// <summary>What a screen reader says for each outline row on screen (used by the self-test).</summary>
+    internal IReadOnlyList<string> OutlineRowNames =>
+        OutlineList.Items.Select(i => OutlineList.ContainerFromItem(i)).OfType<ListViewItem>().Select(AutomationProperties.GetName).ToList();
+
+    private bool FocusOutline()
+    {
+        // The row of the caret's section, so the outline reads from where the user is.
+        var line = Caret.Line;
+        var rows = OutlineList.Items.OfType<OutlineRow>().ToList();
+        var row = rows.LastOrDefault(r => r.Line <= line) ?? rows.FirstOrDefault();
+        if (row is not null && OutlineList.ContainerFromItem(row) is ListViewItem item) return item.Focus(FocusState.Keyboard);
+        return OutlineList.Focus(FocusState.Keyboard);
+    }
+
+    private static bool IsWithin(DependencyObject? element, DependencyObject ancestor)
+    {
+        for (var e = element; e is not null; e = VisualTreeHelper.GetParent(e))
+        {
+            if (ReferenceEquals(e, ancestor)) return true;
+        }
+        return false;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            if (FindDescendant<T>(child) is { } found) return found;
+        }
+        return null;
+    }
+
+    /// <summary>Names each outline row for a screen reader ("Installation, heading level 2").</summary>
+    private void OutlineList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.Item is OutlineRow row) AutomationProperties.SetName(args.ItemContainer, row.AutomationName);
+    }
+
     private void Editor_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         var ctrl = IsDown(VirtualKey.Control);
@@ -745,6 +905,7 @@ public sealed partial class DocumentView : UserControl
         _textVersion++;
         _analysis?.Cancel();
         IsDirty = true;
+        _editedSinceSelection = true;
         _analysisTimer.Stop();
         _analysisTimer.Start();
         if (_settings.AutoSave && FilePath is not null)
@@ -756,6 +917,7 @@ public sealed partial class DocumentView : UserControl
 
     private void OnSelectionChanged()
     {
+        AnnounceSelection();
         var line = Caret.Line;
         var lineChanged = line != _caretLine;
         _caretLine = line;
@@ -884,7 +1046,8 @@ public sealed partial class DocumentView : UserControl
                 h.Line,
                 new Thickness(4 + ((h.Level - minLevel) * 14), 0, 0, 0),
                 h.Level == minLevel ? FontWeights.SemiBold : FontWeights.Normal,
-                h.Level - minLevel >= 2 ? 0.72 : 1))
+                h.Level - minLevel >= 2 ? 0.72 : 1,
+                h.Level))
             .ToList();
     }
 
@@ -1041,14 +1204,22 @@ public sealed partial class DocumentView : UserControl
         ShowSearchResult(Editor.BeginSearch(FindBox.Text, WholeWordToggle.IsChecked == true, MatchCaseToggle.IsChecked == true));
     }
 
-    private void ShowSearchResult(SearchResult result) => FindStatus.Text = result switch
+    private void ShowSearchResult(SearchResult result)
     {
-        SearchResult.NotFound => "No results",
-        SearchResult.ReachedEnd => "Reached the end, continuing from the top",
-        SearchResult.ReachedBegin => "Reached the top, continuing from the end",
-        SearchResult.ReplaceNotAllowedInReadonly => "Read-only",
-        _ => string.Empty,
-    };
+        FindStatus.Text = result switch
+        {
+            SearchResult.NotFound => "No results",
+            SearchResult.ReachedEnd => "Reached the end, continuing from the top",
+            SearchResult.ReachedBegin => "Reached the top, continuing from the end",
+            SearchResult.ReplaceNotAllowedInReadonly => "Read-only",
+            _ => string.Empty,
+        };
+        // A live region: a screen reader says the result without the user moving to it.
+        if (FindStatus.Text.Length > 0 && (FrameworkElementAutomationPeer.FromElement(FindStatus) ?? FrameworkElementAutomationPeer.CreatePeerForElement(FindStatus)) is { } peer)
+        {
+            peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+    }
 
     private void CloseFind()
     {

@@ -3,6 +3,7 @@ using Markdowny.Core.Editing;
 using Markdowny.Editor;
 using Markdowny.Views;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using TextControlBoxNS;
 
@@ -129,6 +130,38 @@ public static class SelfTest
             await Task.Delay(100);
             Check("caret position reported 0-based", view.Caret == new TextPos(0, 4), view.Caret.ToString());
 
+            // Accessibility: the editor's hidden input box is what a screen reader reads, so it is
+            // named, and caret moves are announced while it has the focus.
+            Check("editor input box is named for screen readers",
+                view.InputBox is { } inputBox && AutomationProperties.GetName(inputBox) == $"{view.DisplayName}, Markdown editor",
+                view.InputBox is null ? "no input box" : AutomationProperties.GetName(view.InputBox));
+            view.FocusEditor();
+            if (await WaitUntil(() => view.InputBox?.FocusState is not (null or FocusState.Unfocused), TimeSpan.FromSeconds(3)))
+            {
+                editor.SetCursorPosition(0, 0);
+                view.AnnounceSelection();
+                editor.SetCursorPosition(0, 4);
+                view.AnnounceSelection();
+                Check("moving the caret announces the word", view.LastAnnouncement?.Contains("Title") == true, view.LastAnnouncement ?? "nothing");
+                editor.SetSelection(3, 5);
+                view.AnnounceSelection();
+                Check("selecting announces the selection", view.LastAnnouncement == "Title, selected", view.LastAnnouncement ?? "nothing");
+            }
+            else
+            {
+                Check("editor takes the focus for announcements", false, view.InputBox?.FocusState.ToString() ?? "no input box");
+            }
+            var unkeyed = new List<string>();
+            foreach (var top in window.Menu.Items)
+            {
+                if (string.IsNullOrEmpty(top.AccessKey)) unkeyed.Add(top.Title);
+                foreach (var item in top.Items.OfType<MenuFlyoutItemBase>().Where(i => i is not MenuFlyoutSeparator))
+                {
+                    if (string.IsNullOrEmpty(item.AccessKey)) unkeyed.Add($"{top.Title} > {(item as MenuFlyoutItem)?.Text ?? (item as MenuFlyoutSubItem)?.Text}");
+                }
+            }
+            Check("every menu item has an access key", unkeyed.Count == 0, string.Join(", ", unkeyed));
+
             editor.SetCursorPosition(0, 0);
             Check("find", editor.BeginSearch("Title", false, true) == SearchResult.Found);
             editor.EndSearch();
@@ -170,10 +203,27 @@ public static class SelfTest
             Check("preview initializes WebView2", ready);
             await Task.Delay(800);
             Check("outline lists headings", previewDoc.Outline.Count == 2, string.Join(" | ", previewDoc.Outline.Select(o => $"{o.Level}:{o.Title}@{o.Line}")));
+            var rowNames = previewDoc.OutlineRowNames;
+            Check("outline rows name their heading level", rowNames.SequenceEqual(["Preview test, heading level 1", "Second, heading level 2"]), string.Join(" | ", rowNames));
             if (ready)
             {
                 var hasContent = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("document.querySelectorAll('#content h1, #content table').length") == "2", TimeSpan.FromSeconds(5));
                 Check("preview renders heading and table", hasContent);
+                // F6 goes round the panes that are shown: editor, preview, outline, editor.
+                previewDoc.FocusEditor();
+                await WaitUntil(() => previewDoc.FocusedPane == "editor", TimeSpan.FromSeconds(2));
+                var visited = new List<string?>();
+                for (var i = 0; i < 3; i++)
+                {
+                    previewDoc.FocusNextPane(backwards: false);
+                    var expected = i switch { 0 => "preview", 1 => "outline", _ => "editor" };
+                    await WaitUntil(() => previewDoc.FocusedPane == expected, TimeSpan.FromSeconds(2));
+                    visited.Add(previewDoc.FocusedPane);
+                }
+                Check("F6 cycles editor, preview, outline", visited.SequenceEqual(["preview", "outline", "editor"]), string.Join(" > ", visited.Select(v => v ?? "none")));
+                previewDoc.FocusNextPane(backwards: true);
+                await WaitUntil(() => previewDoc.FocusedPane == "outline", TimeSpan.FromSeconds(2));
+                Check("Shift+F6 goes back", previewDoc.FocusedPane == "outline", previewDoc.FocusedPane ?? "none");
                 var imageLoaded = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
                 Check("preview loads relative image", imageLoaded, await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return i ? i.src + ' complete=' + i.complete + ' w=' + i.naturalWidth + ' base=' + document.baseURI : 'no image';})()"));
                 var title = await previewDoc.Preview.EvaluateAsync("document.title");

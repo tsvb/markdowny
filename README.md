@@ -72,6 +72,18 @@ Windows 10 PCs; if it's missing, the editor still works and the preview shows a 
 | Zoom in, out, reset | Ctrl+=, Ctrl+-, Ctrl+0 |
 | Settings | Ctrl+, |
 | Open the link under the pointer | Ctrl+click |
+| Next/previous pane (outline, editor, preview) | F6, Shift+F6 |
+| Menus | F10, or Alt and the underlined letter |
+
+## Accessibility
+
+- **Contrast.** Every syntax color, line numbers, and whitespace marks read at 4.5:1 or more on the editor's light and dark surfaces. A test checks each one.
+- **High contrast.** In a Windows high-contrast theme the editor draws all text in the system's text color and keeps bold and italic.
+- **Text size.** Windows' "Text size" setting (Settings > Accessibility > Text size) enlarges the editor's text, on top of the app's own zoom.
+- **Keyboard.** F6 and Shift+F6 move between the outline, the editor, and the preview (Tab indents in the editor). F10 or Alt opens the menus, and every menu item has an access key.
+- **Screen readers.** The outline names each heading and its level, find results are announced, and tabs with unsaved changes say so.
+
+**Known limitation:** the editor control draws its own text and doesn't yet expose it to screen readers through UI Automation's text pattern. As a stopgap, markdowny announces the line when you enter the editor, and the word, character, line, or selection the caret moves onto. Reading by sentence or paragraph, and review cursors, don't work in the editor yet. The preview pane is a regular web page and reads normally.
 
 ## Build from source
 
