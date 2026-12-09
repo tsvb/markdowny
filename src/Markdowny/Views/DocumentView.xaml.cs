@@ -353,7 +353,7 @@ public sealed partial class DocumentView : UserControl
         var text = Editor.GetText();
         var title = Path.GetFileNameWithoutExtension(DisplayName);
         var css = PreviewHost.Css;
-        return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToHtml(text), title, css, forExport: true));
+        return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToHtml(text), title, css, forExport: true, language: DocumentLanguage.For(text)));
     }
 
     private void StartWatching()
@@ -681,8 +681,10 @@ public sealed partial class DocumentView : UserControl
         EditorPalette.Apply(Editor, ActualTheme, new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast);
 
     /// <summary>Shows rendered Markdown in the preview; if the preview fails, it says so in its place (see <see cref="PreviewHost.RenderAsync"/>).</summary>
-    private Task RefreshPreviewAsync(RenderedHtml html)
+    private Task RefreshPreviewAsync(RenderedMarkdown rendered)
     {
+        _preview.Language = rendered.Language ?? DocumentLanguage.Default;
+        var html = rendered.Html;
         _preview.SetColorScheme(RequestedTheme);
         _preview.SetDocumentPath(FilePath);
         _preview.LoadRemoteImages = _settings.LoadRemoteImages;
@@ -840,7 +842,7 @@ public sealed partial class DocumentView : UserControl
         // The tab may have lost the selection while the text was rendered (several files opened in a row).
         var show = rendered is not null && IsActive;
         _previewStale = _settings.ShowPreview && !show;
-        if (show) _ = RefreshPreviewAsync(rendered!.Html);
+        if (show) _ = RefreshPreviewAsync(rendered!);
         StatusChanged?.Invoke(this, EventArgs.Empty);
         LastAnalysisUiTime = uiTime + stopwatch.Elapsed;
     }

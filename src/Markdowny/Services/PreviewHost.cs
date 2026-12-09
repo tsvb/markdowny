@@ -147,6 +147,8 @@ public sealed class PreviewHost
         public string ShownText = string.Empty;
         // The base URL of the content shown.
         public string ShownBase = string.Empty;
+        // The page's lang attribute as last set (see Language); null until set on this page.
+        public string? ShownLanguage;
         // The page didn't keep the markers where they were put; show whole documents until it is reloaded.
         public bool MarkersFailed;
     }
@@ -243,6 +245,7 @@ public sealed class PreviewHost
         session.Shown = null;
         session.ShownText = string.Empty;
         session.ShownBase = string.Empty;
+        session.ShownLanguage = null;
         session.MarkersFailed = false;
         core.Navigate(session.ExpectedNavigation);
         await loaded.Task;
@@ -273,6 +276,18 @@ public sealed class PreviewHost
 
     /// <summary>Relative image paths and links resolve against the document's folder.</summary>
     public void SetDocumentPath(string? filePath) => _documentPath = filePath;
+
+    /// <summary>
+    /// The language of the document shown, for the page's <c>lang</c> attribute (see
+    /// <see cref="DocumentLanguage"/>); null for none. Applied with the next render.
+    /// </summary>
+    public string? Language
+    {
+        get => _language;
+        set => _language = DocumentLanguage.Valid(value);
+    }
+
+    private string? _language = DocumentLanguage.Default;
 
     /// <summary>
     /// Shows rendered Markdown (<see cref="MarkdownRenderer.Render"/>'s HTML body), starting a
@@ -440,6 +455,15 @@ public sealed class PreviewHost
     {
         await LoadPageAsync(session);
         var core = session.Core!;
+        // Before the content, so a screen reader reads it in its language from the first word.
+        if (Language != session.ShownLanguage)
+        {
+            // Language is a validated tag (letters, digits, hyphens), or empty to remove the attribute.
+            await core.ExecuteScriptAsync(Language is null
+                ? "document.documentElement.removeAttribute('lang')"
+                : $"document.documentElement.lang = '{Language}'");
+            session.ShownLanguage = Language;
+        }
         var baseHref = PreviewPaths.BaseHrefFor(_documentPath is null ? null : Path.GetDirectoryName(_documentPath));
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         // Relative links and images resolve differently against a new folder, so every node is replaced.

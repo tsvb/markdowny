@@ -174,6 +174,13 @@ public static class SelfTest
             {
                 var hasContent = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("document.querySelectorAll('#content h1, #content table').length") == "2", TimeSpan.FromSeconds(5));
                 Check("preview renders heading and table", hasContent);
+                // The page says what language it is in: here, the one Windows displays.
+                var expectedLang = System.Text.Json.JsonSerializer.Serialize(Core.Markdown.DocumentLanguage.Default ?? string.Empty);
+                var lang = await previewDoc.Preview.EvaluateAsync("document.documentElement.lang");
+                Check("preview page has the display language", lang == expectedLang, $"{lang}, expected {expectedLang}");
+                var exported = await previewDoc.BuildExportHtmlAsync();
+                var exportLang = Core.Markdown.DocumentLanguage.Default is { } shown ? $"<html lang=\"{shown}\">" : "<html>";
+                Check("exported page has the display language", exported.Contains(exportLang), exported[..Math.Min(80, exported.Length)].Replace("\n", " "));
                 var imageLoaded = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
                 Check("preview loads relative image", imageLoaded, await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return i ? i.src + ' complete=' + i.complete + ' w=' + i.naturalWidth + ' base=' + document.baseURI : 'no image';})()"));
                 var title = await previewDoc.Preview.EvaluateAsync("document.title");

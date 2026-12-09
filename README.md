@@ -39,6 +39,9 @@ rendered preview are there when you want them.
   Settings. Scripts in documents are blocked, and a document can't make the app open a browser or
   reach another computer's shared folders by itself; links open in your browser when clicked.
   **Export as HTML** (scripts in the document stay blocked in the exported page).
+  The preview and exported page say what language the document is in, so screen readers read it
+  with the right voice: the language Windows displays, or the one a document names in its front
+  matter (`lang: fr`).
 - **View options**: light, dark, or follow Windows; Mica window; font and size; word wrap; line
   numbers; visible whitespace; readable line width; typewriter mode; zoom.
 - **Status bar**: line and column, words, characters, reading time, line endings, encoding.
