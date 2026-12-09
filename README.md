@@ -42,6 +42,11 @@ rendered preview are there when you want them.
 - **View options**: light, dark, or follow Windows; Mica window; font and size; word wrap; line
   numbers; visible whitespace; readable line width; typewriter mode; zoom.
 - **Status bar**: line and column, words, characters, reading time, line endings, encoding.
+- **Picks up where you left off**: the tabs open when markdowny closes open again at the next start,
+  with their unsaved changes and Untitled tabs, so closing never asks you to save. The same comes back
+  after a crash or a power cut (the tabs are saved a few seconds after each change). A file changed by
+  another program meanwhile comes back with your changes and an offer to load the new version. Turn
+  off "Reopen files from last time" in Settings to be asked about unsaved changes instead.
 - **Auto-save** (optional) and reload when a file changes on disk.
 
 ## Install

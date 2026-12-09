@@ -140,7 +140,7 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <TextBlock Style="{StaticResource RowLabelStyle}" Text="Reopen files from last time" />
-                <TextBlock Style="{StaticResource RowDescriptionStyle}" Text="When markdowny starts, it opens the files you had open when you last closed it." />
+                <TextBlock Style="{StaticResource RowDescriptionStyle}" Text="When markdowny starts, it opens the tabs you had open last time, with any unsaved changes, so closing doesn't ask you to save. Unsaved changes also come back after a crash. Turn this off to be asked when you close." />
                 <ToggleSwitch x:Name="ReopenFilesSwitch" AutomationProperties.Name="Reopen files from last time" Style="{StaticResource RowSwitchStyle}" />
             </Grid>
 
