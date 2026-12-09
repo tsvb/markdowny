@@ -181,7 +181,11 @@ public sealed class PreviewHost
             if (s_environment == environmentTask) s_environment = null;
             throw;
         }
-        await session.View.EnsureCoreWebView2Async(environment);
+        // Keys pressed in the page pass through the app first, so its shortcuts (Ctrl+Tab, Ctrl+S,
+        // F3...) work while the preview has the focus, as they do everywhere else in the window.
+        var controllerOptions = environment.CreateCoreWebView2ControllerOptions();
+        controllerOptions.AllowHostInputProcessing = true;
+        await session.View.EnsureCoreWebView2Async(environment, controllerOptions);
         var core = session.Core = session.View.CoreWebView2;
         if (session.Ended)
         {
