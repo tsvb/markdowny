@@ -182,9 +182,43 @@ public static class SelfTest
             }
             Check("every menu item has an access key", unkeyed.Count == 0, string.Join(", ", unkeyed));
 
+            // Find and replace through the find bar, on CRLF lines.
+            editor.LoadText("# One\r\ntext  \r\n## Two\r\nlast");
+            editor.LineEnding = LineEnding.CRLF;
             editor.SetCursorPosition(0, 0);
-            Check("find", editor.BeginSearch("Title", false, true) == SearchResult.Found);
-            editor.EndSearch();
+            view.ShowFind(replace: true);
+            view.SetFind("two");
+            Check("find plain text, any case", editor.SelectedText == "Two" && view.FindStatusText == "1 of 1", $"'{editor.SelectedText}' {view.FindStatusText}");
+            view.SetFind("two", matchCase: true);
+            Check("find with match case", view.FindStatusText == "No results", view.FindStatusText);
+            // Placing the caret doesn't clear the selection: the search would start from "Two".
+            editor.ClearSelection();
+            editor.SetCursorPosition(0, 0);
+            view.SetFind("^#+ ", regex: true);
+            Check("regex finds the first heading marker", editor.SelectedText == "# " && view.FindStatusText == "1 of 2", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
+            view.FindNext();
+            Check("find next goes to the second", editor.SelectedText == "## " && view.Caret.Line == 2 && view.FindStatusText == "2 of 2", $"'{Escape(editor.SelectedText)}' line {view.Caret.Line} {view.FindStatusText}");
+            view.FindNext();
+            Check("find next goes round to the top", editor.SelectedText == "# " && view.FindStatusText == "1 of 2, from the top", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
+            view.FindNext(backwards: true);
+            Check("find previous goes round to the end", editor.SelectedText == "## " && view.FindStatusText == "2 of 2, from the end", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
+            view.SetFind("(", regex: true);
+            Check("an invalid pattern says why", view.FindStatusText.StartsWith("Not a valid pattern", StringComparison.Ordinal), view.FindStatusText);
+            view.SetFind(" +$", regex: true);
+            view.ReplaceAll();
+            Check("replace all with a regex", editor.GetText() == "# One\r\ntext\r\n## Two\r\nlast" && view.FindStatusText == "Replaced 1 match", $"{Escape(editor.GetText())} {view.FindStatusText}");
+            editor.Undo();
+            Check("replace all undoes in one step", editor.GetText() == "# One\r\ntext  \r\n## Two\r\nlast", Escape(editor.GetText()));
+            editor.ClearSelection();
+            editor.SetCursorPosition(0, 0);
+            view.SetFind(@"^(#+) (\w+)", regex: true, replacement: "$2 $1");
+            view.ReplaceNext();
+            Check("replace with groups selects the next match", editor.GetText() == "One #\r\ntext  \r\n## Two\r\nlast" && editor.SelectedText == "## Two" && view.FindStatusText == "1 of 1",
+                $"{Escape(editor.GetText())} '{Escape(editor.SelectedText)}' {view.FindStatusText}");
+            view.SetFind(@"\n", regex: true, replacement: " ");
+            view.ReplaceAll();
+            Check("replace all joins lines", editor.GetText() == "One # text   ## Two last" && view.FindStatusText == "Replaced 3 matches", $"{Escape(editor.GetText())} {view.FindStatusText}");
+            view.SetFind(string.Empty);
 
             // Highlighting: scrolled into a long code block, its opening fence is out of view.
             // (A fresh tab: in the self-test, the tab used above isn't drawn, so it can't scroll.)

@@ -51,6 +51,7 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -82,19 +83,20 @@
             <ToggleButton x:Name="WholeWordToggle" Grid.Column="2" Click="FindOptions_Click" Style="{StaticResource FindToggleStyle}" AutomationProperties.Name="Whole word" ToolTipService.ToolTip="Whole word">
                 <TextBlock Text="ab" TextDecorations="Underline" />
             </ToggleButton>
-            <Button Grid.Column="3" Click="FindPrevious_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Previous match" ToolTipService.ToolTip="Previous match (Shift+F3)">
+            <ToggleButton x:Name="RegexToggle" Grid.Column="3" Content=".*" Click="FindOptions_Click" Style="{StaticResource FindToggleStyle}" AutomationProperties.Name="Use regular expressions" ToolTipService.ToolTip="Use regular expressions" />
+            <Button Grid.Column="4" Click="FindPrevious_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Previous match" ToolTipService.ToolTip="Previous match (Shift+F3)">
                 <FontIcon FontSize="14" Glyph="&#xE70E;" />
             </Button>
-            <Button Grid.Column="4" Click="FindNext_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Next match" ToolTipService.ToolTip="Next match (F3)">
+            <Button Grid.Column="5" Click="FindNext_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Next match" ToolTipService.ToolTip="Next match (F3)">
                 <FontIcon FontSize="14" Glyph="&#xE70D;" />
             </Button>
-            <TextBlock x:Name="FindStatus" Grid.Column="5" Margin="8,0,0,0" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
-            <Button Grid.Column="7" Click="CloseFind_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Close find" ToolTipService.ToolTip="Close (Esc)">
+            <TextBlock x:Name="FindStatus" Grid.Column="6" Margin="8,0,0,0" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <Button Grid.Column="8" Click="CloseFind_Click" Style="{StaticResource FindButtonStyle}" AutomationProperties.Name="Close find" ToolTipService.ToolTip="Close (Esc)">
                 <FontIcon FontSize="12" Glyph="&#xE711;" />
             </Button>
 
             <TextBox x:Name="ReplaceBox" Grid.Row="1" PlaceholderText="Replace" KeyDown="ReplaceBox_KeyDown" />
-            <StackPanel x:Name="ReplaceButtons" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="5" Margin="4,0,0,0" Orientation="Horizontal" Spacing="6">
+            <StackPanel x:Name="ReplaceButtons" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="6" Margin="4,0,0,0" Orientation="Horizontal" Spacing="6">
                 <Button Click="ReplaceNext_Click" Content="Replace" />
                 <Button Click="ReplaceAll_Click" Content="Replace all" />
             </StackPanel>

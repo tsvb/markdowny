@@ -58,6 +58,8 @@ public static class EditorAdapter
     {
         if (start == end)
         {
+            // Placing the caret alone keeps any selection the control has.
+            editor.ClearSelection();
             editor.SetCursorPosition(start.Line, start.Col);
             return;
         }

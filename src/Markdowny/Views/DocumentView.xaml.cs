@@ -1257,15 +1257,42 @@ public sealed partial class DocumentView : UserControl
 
     // ---------- Find and replace ----------
 
+    // The find bar searches with Markdowny.Core's TextSearch: plain text or regular expressions, with a
+    // match count. The editor control's own search is used only to highlight every match of a plain search;
+    // it can't highlight a regular expression, so then only the selected match shows.
+    private SearchResults? _searchResults;
+    private int _searchVersion = -1;
+
+    /// <summary>What the find bar looks for, from its box and toggles.</summary>
+    internal SearchQuery CurrentQuery => new(FindBox.Text, MatchCaseToggle.IsChecked == true, WholeWordToggle.IsChecked == true, RegexToggle.IsChecked == true);
+
+    /// <summary>What the find bar's status says (used by the self-test).</summary>
+    internal string FindStatusText => FindStatus.Text;
+
     public void ShowFind(bool replace)
     {
         FindBar.Visibility = Visibility.Visible;
         ReplaceBox.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
         ReplaceButtons.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
         var selected = Editor.SelectedText;
-        if (!string.IsNullOrEmpty(selected) && !selected.Contains('\n') && !selected.Contains('\r')) FindBox.Text = selected;
+        if (!string.IsNullOrEmpty(selected) && !selected.Contains('\n') && !selected.Contains('\r'))
+        {
+            // Selected text is looked for as typed, also with regular expressions on.
+            FindBox.Text = RegexToggle.IsChecked == true ? System.Text.RegularExpressions.Regex.Escape(selected) : selected;
+        }
         FindBox.Focus(FocusState.Programmatic);
         FindBox.SelectAll();
+        StartSearch();
+    }
+
+    /// <summary>Fills in the find bar and searches (used by the self-test).</summary>
+    internal void SetFind(string pattern, bool regex = false, bool matchCase = false, bool wholeWord = false, string replacement = "")
+    {
+        RegexToggle.IsChecked = regex;
+        MatchCaseToggle.IsChecked = matchCase;
+        WholeWordToggle.IsChecked = wholeWord;
+        ReplaceBox.Text = replacement;
+        FindBox.Text = pattern;
         StartSearch();
     }
 
@@ -1276,34 +1303,76 @@ public sealed partial class DocumentView : UserControl
             ShowFind(replace: false);
             return;
         }
-        if (FindBar.Visibility != Visibility.Visible) StartSearch();
-        var result = backwards ? Editor.FindPrevious() : Editor.FindNext();
-        ShowSearchResult(result);
+        var state = EditorAdapter.GetState(Editor);
+        // Forward from the end of the selection, so a selected match moves on; back from its start.
+        GoToMatch(backwards ? state.SelectionStart : state.SelectionEnd, backwards);
     }
 
+    /// <summary>Searches again for the find bar's query (typing in it, or a toggle) and selects the nearest match.</summary>
     private void StartSearch()
     {
-        if (FindBox.Text.Length == 0)
+        _searchResults = null;
+        var query = CurrentQuery;
+        if (query.Pattern.Length == 0)
         {
             Editor.EndSearch();
-            FindStatus.Text = string.Empty;
+            SetFindStatus(string.Empty);
             return;
         }
-        ShowSearchResult(Editor.BeginSearch(FindBox.Text, WholeWordToggle.IsChecked == true, MatchCaseToggle.IsChecked == true));
+        if (!query.UseRegex && TextSearch.Build(query, out _) is not null)
+        {
+            Editor.BeginSearch(query.Pattern, query.WholeWord, query.MatchCase);
+        }
+        else
+        {
+            Editor.EndSearch();
+        }
+        // From the start of the selection: typing more of a word keeps the match it is on.
+        GoToMatch(EditorAdapter.GetState(Editor).SelectionStart, backwards: false);
     }
 
-    private void ShowSearchResult(SearchResult result)
+    /// <summary>The matches in the editor's text, searched again only after the text or the query changed.</summary>
+    private SearchResults Results()
     {
-        FindStatus.Text = result switch
+        if (_searchResults is null || _searchVersion != _textVersion)
         {
-            SearchResult.NotFound => "No results",
-            SearchResult.ReachedEnd => "Reached the end, continuing from the top",
-            SearchResult.ReachedBegin => "Reached the top, continuing from the end",
-            SearchResult.ReplaceNotAllowedInReadonly => "Read-only",
-            _ => string.Empty,
+            _searchResults = TextSearch.FindAll(EditorAdapter.GetState(Editor).Lines, CurrentQuery);
+            _searchVersion = _textVersion;
+        }
+        return _searchResults;
+    }
+
+    private void GoToMatch(TextPos from, bool backwards)
+    {
+        var results = Results();
+        var index = results.Next(from, backwards, out var wrapped);
+        if (index >= 0)
+        {
+            var match = results.Matches[index];
+            EditorAdapter.Select(Editor, match.Start, match.End);
+            Editor.ScrollLineIntoView(match.Start.Line);
+        }
+        ShowSearchResult(results, index, wrapped ? (backwards ? "from the end" : "from the top") : null);
+    }
+
+    private void ShowSearchResult(SearchResults results, int index, string? note = null)
+    {
+        var total = results.Truncated ? $"{results.Count:N0}+" : results.Count.ToString("N0");
+        var status = results switch
+        {
+            { Error: { } error } => error,
+            { Count: 0 } => "No results",
+            _ when index < 0 => results.Count == 1 ? "1 result" : $"{total} results",
+            _ => $"{index + 1:N0} of {total}",
         };
+        SetFindStatus(note is null || results.Count == 0 ? status : $"{status}, {note}");
+    }
+
+    private void SetFindStatus(string text)
+    {
+        FindStatus.Text = text;
         // A live region: a screen reader says the result without the user moving to it.
-        if (FindStatus.Text.Length > 0 && (FrameworkElementAutomationPeer.FromElement(FindStatus) ?? FrameworkElementAutomationPeer.CreatePeerForElement(FindStatus)) is { } peer)
+        if (text.Length > 0 && (FrameworkElementAutomationPeer.FromElement(FindStatus) ?? FrameworkElementAutomationPeer.CreatePeerForElement(FindStatus)) is { } peer)
         {
             peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
@@ -1313,6 +1382,7 @@ public sealed partial class DocumentView : UserControl
     {
         FindBar.Visibility = Visibility.Collapsed;
         Editor.EndSearch();
+        _searchResults = null;
         FocusEditor();
     }
 
@@ -1340,7 +1410,7 @@ public sealed partial class DocumentView : UserControl
         switch (e.Key)
         {
             case VirtualKey.Enter:
-                ReplaceNext_Click(sender, e);
+                ReplaceNext();
                 e.Handled = true;
                 break;
             case VirtualKey.Escape:
@@ -1356,15 +1426,48 @@ public sealed partial class DocumentView : UserControl
 
     private void CloseFind_Click(object sender, RoutedEventArgs e) => CloseFind();
 
-    private void ReplaceNext_Click(object sender, RoutedEventArgs e)
+    private void ReplaceNext_Click(object sender, RoutedEventArgs e) => ReplaceNext();
+
+    private void ReplaceAll_Click(object sender, RoutedEventArgs e) => ReplaceAll();
+
+    /// <summary>Replaces the selected match and selects the next; when no match is selected, goes to the next one.</summary>
+    internal void ReplaceNext()
     {
-        if (FindBox.Text.Length == 0) return;
-        ShowSearchResult(Editor.ReplaceNext(ReplaceBox.Text));
+        var query = CurrentQuery;
+        if (query.Pattern.Length == 0) return;
+        if (Editor.IsReadOnly)
+        {
+            SetFindStatus("Read-only");
+            return;
+        }
+        if (!Run(s => TextSearch.ReplaceNext(s, query, ReplaceBox.Text)))
+        {
+            FindNext();
+            return;
+        }
+        var state = EditorAdapter.GetState(Editor);
+        var results = Results();
+        var index = results.IndexOf(state.SelectionStart, state.SelectionEnd);
+        if (index >= 0) Editor.ScrollLineIntoView(state.SelectionStart.Line);
+        ShowSearchResult(results, index);
     }
 
-    private void ReplaceAll_Click(object sender, RoutedEventArgs e)
+    /// <summary>Replaces every match as one undo step.</summary>
+    internal void ReplaceAll()
     {
-        if (FindBox.Text.Length == 0) return;
-        ShowSearchResult(Editor.ReplaceAll(FindBox.Text, ReplaceBox.Text, MatchCaseToggle.IsChecked == true, WholeWordToggle.IsChecked == true));
+        var query = CurrentQuery;
+        if (query.Pattern.Length == 0) return;
+        if (Editor.IsReadOnly)
+        {
+            SetFindStatus("Read-only");
+            return;
+        }
+        var count = 0;
+        if (!Run(s => TextSearch.ReplaceAll(s, query, ReplaceBox.Text, out count)))
+        {
+            ShowSearchResult(Results(), -1);
+            return;
+        }
+        SetFindStatus(count == 1 ? "Replaced 1 match" : $"Replaced {count:N0} matches");
     }
 }
