@@ -191,6 +191,8 @@ public static class SelfTest
             Check("find plain text, any case", editor.SelectedText == "Two" && view.FindStatusText == "1 of 1", $"'{editor.SelectedText}' {view.FindStatusText}");
             view.SetFind("two", matchCase: true);
             Check("find with match case", view.FindStatusText == "No results", view.FindStatusText);
+            // Placing the caret doesn't clear the selection: the search would start from "Two".
+            editor.ClearSelection();
             editor.SetCursorPosition(0, 0);
             view.SetFind("^#+ ", regex: true);
             Check("regex finds the first heading marker", editor.SelectedText == "# " && view.FindStatusText == "1 of 2", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
@@ -207,6 +209,7 @@ public static class SelfTest
             Check("replace all with a regex", editor.GetText() == "# One\r\ntext\r\n## Two\r\nlast" && view.FindStatusText == "Replaced 1 match", $"{Escape(editor.GetText())} {view.FindStatusText}");
             editor.Undo();
             Check("replace all undoes in one step", editor.GetText() == "# One\r\ntext  \r\n## Two\r\nlast", Escape(editor.GetText()));
+            editor.ClearSelection();
             editor.SetCursorPosition(0, 0);
             view.SetFind(@"^(#+) (\w+)", regex: true, replacement: "$2 $1");
             view.ReplaceNext();
