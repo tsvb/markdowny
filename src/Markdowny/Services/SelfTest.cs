@@ -200,10 +200,24 @@ public static class SelfTest
                     window.Select(previewDoc);
                     await Task.Delay(300);
                 }
+                else if (previewFocused)
+                {
+                    // CI's desktop keeps another program in front, so keys from the keyboard go there.
+                    // F3 is posted to the preview's browser window instead, which takes it as typed.
+                    var children = NativeKeys.Descendants(hwnd);
+                    var browser = children.FirstOrDefault(c => c.Class == "Chrome_RenderWidgetHostHWND");
+                    var runBefore = window.ShortcutsRun;
+                    var posted = browser.Window != 0 && NativeKeys.PostPress(browser.Window, Windows.System.VirtualKey.F3);
+                    await WaitUntil(() => window.ShortcutsRun > runBefore, TimeSpan.FromSeconds(3));
+                    await Task.Delay(300);
+                    Check("F3 works while the preview has the focus, once per press",
+                        posted && window.ShortcutsRun == runBefore + 1,
+                        $"posted={posted} shortcuts run {window.ShortcutsRun - runBefore}; windows: {string.Join(", ", children.Select(c => c.Class).Distinct())}");
+                }
                 else
                 {
-                    Check("preview takes the keyboard focus in the foreground window", false,
-                        $"focused={previewFocused} foreground={foreground} (window {hwnd:X}, foreground was {foregroundBefore:X}, is {NativeKeys.GetForegroundWindow():X}) focus is {Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot)?.GetType().Name ?? "nothing"}");
+                    Check("preview takes the keyboard focus", false,
+                        $"foreground={foreground} (window {hwnd:X}, foreground was {foregroundBefore:X}, is {NativeKeys.GetForegroundWindow():X}) focus is {Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot)?.GetType().Name ?? "nothing"}");
                 }
                 var imageLoaded = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
                 Check("preview loads relative image", imageLoaded, await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return i ? i.src + ' complete=' + i.complete + ' w=' + i.naturalWidth + ' base=' + document.baseURI : 'no image';})()"));

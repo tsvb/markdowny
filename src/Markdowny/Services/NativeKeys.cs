@@ -96,6 +96,49 @@ internal static class NativeKeys
         return GetForegroundWindow() == window;
     }
 
+    private const uint WmKeyDown = 0x0100;
+    private const uint WmKeyUp = 0x0101;
+
+    private delegate bool EnumWindowsProc(nint window, nint parameter);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(nint parent, EnumWindowsProc callback, nint parameter);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(nint window, System.Text.StringBuilder name, int size);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint code, uint mapType);
+
+    /// <summary>The class names of <paramref name="window"/>'s descendants, with their handles.</summary>
+    public static List<(nint Window, string Class)> Descendants(nint window)
+    {
+        var found = new List<(nint, string)>();
+        EnumChildWindows(window, (child, _) =>
+        {
+            var name = new System.Text.StringBuilder(256);
+            GetClassName(child, name, name.Capacity);
+            found.Add((child, name.ToString()));
+            return true;
+        }, 0);
+        return found;
+    }
+
+    /// <summary>
+    /// Posts a press of <paramref name="key"/> (no modifiers) straight to <paramref name="target"/>,
+    /// as the keyboard would deliver it there. For when the window can't be brought to the front,
+    /// which <see cref="Press"/> needs. Returns whether both messages were posted.
+    /// </summary>
+    public static bool PostPress(nint target, VirtualKey key)
+    {
+        var scan = (nint)(MapVirtualKey((uint)key, 0) << 16);
+        return PostMessage(target, WmKeyDown, (nint)key, 1 | scan)
+            && PostMessage(target, WmKeyUp, (nint)key, 1 | scan | unchecked((nint)0xC0000000L));
+    }
+
     /// <summary>Presses <paramref name="key"/> with <paramref name="modifiers"/> held, then lets them all go.</summary>
     /// <returns>Whether Windows took every key event.</returns>
     public static bool Press(VirtualKey key, params VirtualKey[] modifiers)
