@@ -101,7 +101,7 @@ public sealed class PreviewHost
     /// What takes the keyboard focus for the preview: the WebView2, or the message shown in its place
     /// (see <see cref="Microsoft.UI.Xaml.Controls.Control"/>); null when neither can.
     /// </summary>
-    public Microsoft.UI.Xaml.Controls.Control? FocusTarget => _session?.View ?? _host.Child as Microsoft.UI.Xaml.Controls.Control;
+    public Microsoft.UI.Xaml.Controls.Control? FocusTarget => (Microsoft.UI.Xaml.Controls.Control?)_session?.View ?? _host.Child as Microsoft.UI.Xaml.Controls.Control;
 
     /// <summary>The current page's WebView2 core, if it has one (used by the self-test).</summary>
     internal CoreWebView2? Core => _session?.Core;

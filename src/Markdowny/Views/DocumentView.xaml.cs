@@ -100,7 +100,8 @@ public sealed partial class DocumentView : UserControl
         _accessibility.HighContrastChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplyEditorPalette(); });
         // Windows' "Text size" setting enlarges the editor's text too.
         _uiSettings.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplySettings(_settings); });
-        Editor.Loaded += (_, _) => NameInputBox();
+        // The editor control's own Loaded event isn't XAML's; its host's is.
+        EditorHost.Loaded += (_, _) => NameInputBox();
         StateChanged += (_, _) => NameInputBox();
         // Loading a file raises StateChanged rather than TextChanged.
         StateChanged += (_, _) => UpdateEmptyHint();
@@ -817,9 +818,14 @@ public sealed partial class DocumentView : UserControl
     public bool FocusNextPane(bool backwards)
     {
         if (_closed) return false;
-        var panes = new List<(Control Target, Func<bool> Focus)>();
+        var panes = new List<(DependencyObject Target, Func<bool> Focus)>();
         if (_settings.ShowOutline && OutlineList.Items.Count > 0) panes.Add((OutlineList, FocusOutline));
-        panes.Add((Editor, () => Editor.Focus(FocusState.Keyboard) | (InputBox?.Focus(FocusState.Keyboard) ?? false)));
+        panes.Add((Editor, () =>
+        {
+            // The editor control's Focus returns nothing: its input box says whether it took the focus.
+            Editor.Focus(FocusState.Keyboard);
+            return InputBox?.Focus(FocusState.Keyboard) ?? true;
+        }));
         if (_settings.ShowPreview && _preview.FocusTarget is Control preview) panes.Add((preview, () => preview.Focus(FocusState.Keyboard)));
         if (panes.Count < 2) return false;
 
@@ -827,7 +833,7 @@ public sealed partial class DocumentView : UserControl
         var current = panes.FindIndex(p => IsWithin(focused, p.Target));
         // From outside every pane (the find bar, say), F6 starts at the editor.
         var next = current < 0
-            ? panes.FindIndex(p => p.Target == Editor)
+            ? panes.FindIndex(p => ReferenceEquals(p.Target, Editor))
             : (current + (backwards ? panes.Count - 1 : 1)) % panes.Count;
         return panes[next].Focus();
     }
