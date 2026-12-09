@@ -204,7 +204,7 @@ public static class SelfTest
             await Task.Delay(800);
             Check("outline lists headings", previewDoc.Outline.Count == 2, string.Join(" | ", previewDoc.Outline.Select(o => $"{o.Level}:{o.Title}@{o.Line}")));
             var rowNames = previewDoc.OutlineRowNames;
-            Check("outline rows name their heading level", rowNames.SequenceEqual(["Preview test, heading level 1", "Second, heading level 2"]), string.Join(" | ", rowNames));
+            Check("outline rows name their heading level", rowNames.SequenceEqual((string[])["Preview test, heading level 1", "Second, heading level 2"]), string.Join(" | ", rowNames));
             if (ready)
             {
                 var hasContent = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("document.querySelectorAll('#content h1, #content table').length") == "2", TimeSpan.FromSeconds(5));
@@ -220,7 +220,7 @@ public static class SelfTest
                     await WaitUntil(() => previewDoc.FocusedPane == expected, TimeSpan.FromSeconds(2));
                     visited.Add(previewDoc.FocusedPane);
                 }
-                Check("F6 cycles editor, preview, outline", visited.SequenceEqual(["preview", "outline", "editor"]), string.Join(" > ", visited.Select(v => v ?? "none")));
+                Check("F6 cycles editor, preview, outline", visited.SequenceEqual((string?[])["preview", "outline", "editor"]), string.Join(" > ", visited.Select(v => v ?? "none")));
                 previewDoc.FocusNextPane(backwards: true);
                 await WaitUntil(() => previewDoc.FocusedPane == "outline", TimeSpan.FromSeconds(2));
                 Check("Shift+F6 goes back", previewDoc.FocusedPane == "outline", previewDoc.FocusedPane ?? "none");
