@@ -145,6 +145,9 @@ public sealed partial class DocumentView : UserControl
     /// <summary>Caret position or document statistics changed.</summary>
     public event EventHandler? StatusChanged;
 
+    /// <summary>The text was edited (typed, pasted, formatted, undone).</summary>
+    public event EventHandler? Edited;
+
     /// <summary>Auto-save is on and the user paused typing.</summary>
     public event EventHandler? AutoSaveRequested;
 
@@ -231,14 +234,53 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     public byte[]? GetSavedCopy()
     {
+        // The session is saved every few seconds while tabs change: encode only when the saved text
+        // or the format changed since last time.
+        if (_savedCopy is { } cached && ReferenceEquals(cached.Text, _savedText) && cached.Format == Format) return cached.Bytes;
+        byte[]? bytes;
         try
         {
-            return TextFileCodec.Encode(_savedText, Format);
+            bytes = TextFileCodec.Encode(_savedText, Format);
         }
         catch (UnencodableTextException)
         {
-            return null;
+            bytes = null;
         }
+        _savedCopy = (_savedText, Format, bytes);
+        return bytes;
+    }
+
+    private (string Text, TextFormat Format, byte[]? Bytes)? _savedCopy;
+
+    /// <summary>The SHA-256 of the file as last loaded or saved; null for an Untitled tab.</summary>
+    public byte[]? SavedHash => _savedHash;
+
+    /// <summary>
+    /// Puts back text with unsaved changes kept when markdowny last closed (hot exit), over the file
+    /// just loaded (or the kept copy of a file that can't be found, or an empty Untitled tab). The tab
+    /// shows the changes as unsaved. If <paramref name="savedHash"/> says the file on disk isn't the
+    /// one the changes were made to (another program changed it while markdowny was closed), the
+    /// changed-on-disk bar offers to reload it instead.
+    /// </summary>
+    public void RestoreUnsaved(string text, LineEndingKind lineEnding, string? savedHash)
+    {
+        Editor.LoadText(text, autodetectTabsSpaces: true);
+        _textVersion++;
+        _analysis?.Cancel();
+        Editor.LineEnding = EditorAdapter.FromKind(lineEnding);
+        Editor.SetCursorPosition(0, 0);
+        var endingChanged = lineEnding != Format.LineEnding;
+        Format = Format with { LineEnding = lineEnding };
+        _isDirty = endingChanged || Editor.GetText() != _savedText;
+        if (FilePath is not null && !_showingDeleted && savedHash is not null && _savedHash is not null
+            && !string.Equals(savedHash, Convert.ToHexString(_savedHash), StringComparison.OrdinalIgnoreCase))
+        {
+            ShowChangedOnDisk("This file changed on disk while markdowny was closed, and your unsaved changes were made to the earlier version. Reload it and lose your changes, or keep your version.");
+        }
+        _analysisTimer.Stop();
+        _analysisTimer.Start();
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void Load(byte[] bytes, string path)
@@ -385,7 +427,7 @@ public sealed partial class DocumentView : UserControl
         var text = Editor.GetText();
         var title = Path.GetFileNameWithoutExtension(DisplayName);
         var css = PreviewHost.Css;
-        return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToHtml(text), title, css, forExport: true));
+        return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToExportHtml(text), title, css, forExport: true));
     }
 
     private void StartWatching()
@@ -934,6 +976,7 @@ public sealed partial class DocumentView : UserControl
         _textVersion++;
         _analysis?.Cancel();
         IsDirty = true;
+        Edited?.Invoke(this, EventArgs.Empty);
         _editedSinceSelection = true;
         _analysisTimer.Stop();
         _analysisTimer.Start();

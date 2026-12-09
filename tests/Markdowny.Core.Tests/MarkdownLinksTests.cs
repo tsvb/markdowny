@@ -21,6 +21,10 @@ public class MarkdownLinksTests
     [InlineData("<https://exam|ple.com>", "https://example.com")]
     [InlineData("go to https://exam|ple.com.", "https://example.com")]
     [InlineData("go to www.exam|ple.com", "https://www.example.com")]
+    [InlineData("see https://en.wikipedia.org/wiki/Foo_(b|ar)", "https://en.wikipedia.org/wiki/Foo_(bar)")]
+    [InlineData("see https://en.wikipedia.org/wiki/Foo_(bar)|.","https://en.wikipedia.org/wiki/Foo_(bar)")]
+    [InlineData("(see https://exam|ple.com)", "https://example.com")]
+    [InlineData("(see https://x.org/Foo_(b|ar))", "https://x.org/Foo_(bar)")]
     public void FindsTheLinkUnderTheCaret(string marked, string? expected) => Assert.Equal(expected, At(marked));
 
     [Theory]
