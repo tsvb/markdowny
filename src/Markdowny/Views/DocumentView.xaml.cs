@@ -721,6 +721,20 @@ public sealed partial class DocumentView : UserControl
         if (!_closed) Editor.Focus(FocusState.Programmatic);
     }
 
+    /// <summary>Whether the keyboard focus is in the editor (not the find bar, outline, or preview).</summary>
+    public bool EditorHasFocus
+    {
+        get
+        {
+            if (_closed || XamlRoot is null) return false;
+            for (var e = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; e is not null; e = VisualTreeHelper.GetParent(e))
+            {
+                if (ReferenceEquals(e, Editor)) return true;
+            }
+            return false;
+        }
+    }
+
     private void Editor_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         var ctrl = IsDown(VirtualKey.Control);

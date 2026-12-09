@@ -771,6 +771,12 @@ public sealed partial class MainWindow : Window
             (false, false, false, VirtualKey.F3) => () => ActiveDocument?.FindNext(),
             (false, true, false, VirtualKey.F3) => () => ActiveDocument?.FindNext(backwards: true),
             (true, false, false, VirtualKey.G) => () => GoToLine_Click(this, new RoutedEventArgs()),
+            // Line commands act only in the editor: elsewhere these keys are the focused control's
+            // (Alt+Down opens a combo box, for one).
+            (false, false, true, VirtualKey.Up) when EditorHasFocus => () => Format(s => LineCommands.Move(s, up: true)),
+            (false, false, true, VirtualKey.Down) when EditorHasFocus => () => Format(s => LineCommands.Move(s, up: false)),
+            (true, false, false, VirtualKey.D) when EditorHasFocus => () => Format(LineCommands.Duplicate),
+            (true, true, false, VirtualKey.L) when EditorHasFocus => () => Format(LineCommands.Delete),
             (true, false, false, VirtualKey.B) => () => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Bold)),
             (true, false, false, VirtualKey.I) => () => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Italic)),
             (true, true, false, VirtualKey.X) => () => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Strikethrough)),
@@ -960,6 +966,19 @@ public sealed partial class MainWindow : Window
     }
 
     // ---------- Menu: Format ----------
+
+    private bool EditorHasFocus => ActiveDocument?.EditorHasFocus == true;
+
+    private void MoveLineUp_Click(object sender, RoutedEventArgs e) => Format(s => LineCommands.Move(s, up: true));
+
+    private void MoveLineDown_Click(object sender, RoutedEventArgs e) => Format(s => LineCommands.Move(s, up: false));
+
+    private void DuplicateLine_Click(object sender, RoutedEventArgs e) => Format(LineCommands.Duplicate);
+
+    private void DeleteLine_Click(object sender, RoutedEventArgs e) => Format(LineCommands.Delete);
+
+    private void SortLines_Click(object sender, RoutedEventArgs e) =>
+        Format(s => LineCommands.Sort(s, descending: (sender as FrameworkElement)?.Tag as string == "descending"));
 
     private void Bold_Click(object sender, RoutedEventArgs e) => Format(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Bold));
 

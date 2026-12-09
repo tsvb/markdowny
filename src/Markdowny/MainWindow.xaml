@@ -68,6 +68,15 @@
                 <MenuFlyoutItem Click="FindNext_Click" KeyboardAcceleratorTextOverride="F3" Text="Find next" />
                 <MenuFlyoutItem Click="FindPrevious_Click" KeyboardAcceleratorTextOverride="Shift+F3" Text="Find previous" />
                 <MenuFlyoutItem Click="GoToLine_Click" KeyboardAcceleratorTextOverride="Ctrl+G" Text="Go to line..." />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Click="MoveLineUp_Click" AccessKey="M" KeyboardAcceleratorTextOverride="Alt+Up" Text="Move line up" />
+                <MenuFlyoutItem Click="MoveLineDown_Click" AccessKey="O" KeyboardAcceleratorTextOverride="Alt+Down" Text="Move line down" />
+                <MenuFlyoutItem Click="DuplicateLine_Click" AccessKey="D" KeyboardAcceleratorTextOverride="Ctrl+D" Text="Duplicate line" />
+                <MenuFlyoutItem Click="DeleteLine_Click" AccessKey="L" KeyboardAcceleratorTextOverride="Ctrl+Shift+L" Text="Delete line" />
+                <MenuFlyoutSubItem AccessKey="S" Text="Sort lines">
+                    <MenuFlyoutItem Click="SortLines_Click" AccessKey="A" Tag="ascending" Text="A to Z" />
+                    <MenuFlyoutItem Click="SortLines_Click" AccessKey="Z" Tag="descending" Text="Z to A" />
+                </MenuFlyoutSubItem>
             </MenuBarItem>
 
             <MenuBarItem Title="Format">
