@@ -32,7 +32,10 @@ rendered preview are there when you want them.
   are detected on open and written back unchanged. New files are UTF-8 with LF endings; switch
   endings from the status bar. A file that mixes line endings is marked "mixed" there and is saved
   with its most common one.
-- **Find and replace** with match case and whole word.
+- **Find and replace** with match case, whole word, and regular expressions, showing which match
+  you're on and how many there are ("3 of 12"). With regular expressions, `^` and `$` match at each
+  line, `\n` matches a line break, and a replacement can use groups (`$1`, `${name}`) and `\n`. Every
+  match is highlighted in plain-text searches; with regular expressions, the selected one is.
 - **Line commands**: move lines up and down, duplicate, delete, and sort them (Edit > Sort lines).
   They act on the caret's line or every line the selection touches.
 - **Outline** of the document's headings; click a heading to jump to it.
