@@ -96,10 +96,19 @@ public sealed partial class DocumentView : UserControl
         ApplyEditorPalette();
         // Windows switching between light and dark, or into high contrast, while the app follows it.
         ActualThemeChanged += (_, _) => ApplyEditorPalette();
-        // High contrast changes without a theme change when the app has a theme of its own.
-        _accessibility.HighContrastChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplyEditorPalette(); });
-        // Windows' "Text size" setting enlarges the editor's text too.
-        _uiSettings.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplySettings(_settings); });
+        // High contrast turning on or off changes the system colors, without a theme change when the
+        // app has a theme of its own; Windows' "Text size" setting enlarges the editor's text too.
+        // AccessibilitySettings.HighContrastChanged isn't available to desktop apps, these are.
+        // Removed when the tab closes (see Close), so the settings objects don't keep it alive.
+        try
+        {
+            _uiSettings.ColorValuesChanged += OnSystemColorsChanged;
+            _uiSettings.TextScaleFactorChanged += OnTextScaleChanged;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // Not offered here: the colors and size apply when the tab opens, and on a theme change.
+        }
         // The editor control's own Loaded event isn't XAML's; its host's is.
         EditorHost.Loaded += (_, _) => NameInputBox();
         StateChanged += (_, _) => NameInputBox();
@@ -412,6 +421,14 @@ public sealed partial class DocumentView : UserControl
     {
         if (_closed) return;
         _closed = true;
+        try
+        {
+            _uiSettings.ColorValuesChanged -= OnSystemColorsChanged;
+            _uiSettings.TextScaleFactorChanged -= OnTextScaleChanged;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+        }
         Editor.IsEnabled = false;
         StopWatching();
         _analysis?.Cancel();
@@ -701,6 +718,12 @@ public sealed partial class DocumentView : UserControl
     }
 
     /// <summary>Colors the editor for the theme it shows (with "Use Windows setting", the one Windows uses).</summary>
+    private void OnSystemColorsChanged(Windows.UI.ViewManagement.UISettings sender, object args) =>
+        DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplyEditorPalette(); });
+
+    private void OnTextScaleChanged(Windows.UI.ViewManagement.UISettings sender, object args) =>
+        DispatcherQueue.TryEnqueue(() => { if (!_closed) ApplySettings(_settings); });
+
     private void ApplyEditorPalette()
     {
         var highContrast = _accessibility.HighContrast;
