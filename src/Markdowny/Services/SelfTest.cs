@@ -524,6 +524,40 @@ public static class SelfTest
             $"bar={goneDoc.HasDiskConflict} {goneDoc.ChangedOnDiskMessage}");
         await window.CloseDocumentAsync(goneDoc);
 
+        // A byte order mark with bytes that don't match it is a file that can't be read: opening it
+        // leaves no tab behind, and a reload that finds it keeps the editor's text and says why.
+        var badBomPath = Path.Combine(folder, "bad-bom.md");
+        byte[] badBom = [0xEF, 0xBB, 0xBF, (byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)'\n'];
+        await File.WriteAllBytesAsync(badBomPath, badBom);
+        var tabsBefore = window.Documents.Count();
+        var badDoc = await window.OpenFileAsync(badBomPath);
+        check("a file whose bytes don't match its byte order mark opens no tab",
+            badDoc is null && window.Documents.Count() == tabsBefore && !window.Documents.Any(d => d.FilePath == badBomPath),
+            $"opened={badDoc is not null} tabs {tabsBefore}->{window.Documents.Count()}");
+        await File.WriteAllBytesAsync(badBomPath, [0xEF, 0xBB, 0xBF, (byte)'o', (byte)'k', (byte)'\n']);
+        var bomDoc = (await window.OpenFileAsync(badBomPath))!;
+        await File.WriteAllBytesAsync(badBomPath, badBom);
+        var refused = await WaitUntil(() => bomDoc.HasDiskConflict, TimeSpan.FromSeconds(5));
+        check("a reload that finds bytes not matching the byte order mark keeps the text and says why",
+            refused && bomDoc.GetText().StartsWith("ok", StringComparison.Ordinal) && bomDoc.ChangedOnDiskMessage.Contains("marked as UTF-8", StringComparison.Ordinal),
+            $"bar={refused} {Escape(bomDoc.GetText())} {bomDoc.ChangedOnDiskMessage}");
+        await window.CloseDocumentAsync(bomDoc);
+
+        // Text typed into a tab while a file is being read into it stays: the file doesn't load over it.
+        // (If the read finishes before the typing, the file loads and the typing lands on top of it.)
+        var typedPath = Path.Combine(folder, "typed-while-reading.md");
+        await File.WriteAllTextAsync(typedPath, "# From disk\n");
+        var typedDoc = window.NewDocument();
+        await WaitUntil(() => typedDoc.IsLoaded, TimeSpan.FromSeconds(5));
+        var loading = typedDoc.LoadAsync(typedPath);
+        var readFirst = loading.IsCompleted;
+        typedDoc.TextEditor.SetLineText(0, "typed");
+        var loaded = await loading;
+        check("text typed while a file is read into its tab is kept",
+            typedDoc.GetText().Contains("typed", StringComparison.Ordinal) && (readFirst || (!loaded && typedDoc.FilePath is null)),
+            $"read first={readFirst} loaded={loaded} {Escape(typedDoc.GetText())}");
+        await window.CloseDocumentAsync(typedDoc);
+
         // A document nested too deeply for Markdig: the preview says so, export reports it, and both
         // recover when the nesting is reduced.
         var deepDoc = window.NewDocument();
@@ -910,6 +944,44 @@ public static class SelfTest
         check("a copy the user doesn't keep opens no tab and is deleted",
             declined && Find(droppedPath) is null && Find(keptPath) is not null && store.ReadCopy(droppedEntry) is null,
             $"declined={declined} tab={Find(droppedPath) is not null} copy={store.ReadCopy(droppedEntry) is not null}");
+        await CloseAllAsync();
+
+        // Closing the window at the "File not found" question (Alt+F4, say) answers it as Keep and waits
+        // for the restore to finish before asking about unsaved changes, so the session saved at closing
+        // would still list the file, and its copy isn't deleted.
+        await window.OpenFileAsync(keptPath);
+        await window.OpenFileAsync(gonePath);
+        await window.SaveSessionAsync();
+        var goneEntry = store.Load().Files.First(f => string.Equals(f.Path, gonePath, StringComparison.OrdinalIgnoreCase));
+        await CloseAllAsync();
+        File.Delete(gonePath);
+        var unsaved = window.NewDocument();
+        await WaitUntil(() => unsaved.IsLoaded, TimeSpan.FromSeconds(5));
+        unsaved.TextEditor.SetLineText(0, "unsaved");
+        await WaitUntil(() => unsaved.IsDirty, TimeSpan.FromSeconds(5));
+        bool keepAsked, closeAsked = false, tabFirst = false;
+        window.SuppressDialogs = false;
+        try
+        {
+            var restoring = window.RestoreSessionAsync();
+            keepAsked = await WaitUntil(() => OpenDialog(root) is { } d && DialogText(d).Contains("session-gone.md", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
+            var closing = window.CloseWindowAsync();
+            // The save prompt's title is the app's name; canceling it keeps the window open.
+            closeAsked = await WaitUntil(() => OpenDialog(root)?.Title as string == "markdowny", TimeSpan.FromSeconds(5));
+            tabFirst = Find(gonePath) is not null;
+            OpenDialog(root)?.Hide();
+            await Task.WhenAll(restoring, closing);
+        }
+        finally
+        {
+            OpenDialog(root)?.Hide();
+            window.SuppressDialogs = true;
+        }
+        var keptGone = Find(gonePath);
+        check("closing at the question about a missing file keeps its copy, and opens its tab before asking about unsaved changes",
+            keepAsked && closeAsked && tabFirst && keptGone is not null && keptGone.GetText().Replace("\r\n", "\n") == "# Gone\nlast saved\n" && store.ReadCopy(goneEntry) is not null,
+            $"asked={keepAsked} close asked={closeAsked} tab first={tabFirst} copy={store.ReadCopy(goneEntry) is not null} :: {Escape(keptGone?.GetText() ?? "no tab")}");
+        await window.CloseDocumentAsync(unsaved);
         await CloseAllAsync();
 
         // Turned off in Settings: nothing reopens, and closing deletes the last session and its copies.

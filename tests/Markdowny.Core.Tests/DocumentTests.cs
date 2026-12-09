@@ -29,6 +29,19 @@ public class TextFileCodecTests
         Assert.Equal("café\r\n", TextFileCodec.Decode(new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9, 13, 10 }).Text);
 
     [Theory]
+    [InlineData(new byte[] { 0xEF, 0xBB, 0xBF, (byte)'c', (byte)'a', (byte)'f', 0xE9, 10 }, "UTF-8")]
+    [InlineData(new byte[] { 0xFF, 0xFE, (byte)'h', 0, (byte)'i' }, "UTF-16 LE")]
+    [InlineData(new byte[] { 0xFE, 0xFF, 0xDC, 0x00 }, "UTF-16 BE")]
+    [InlineData(new byte[] { 0xFF, 0xFE, 0, 0, 0, 0, 0x11, 0 }, "UTF-32 LE")]
+    public void Invalid_bytes_after_a_byte_order_mark_are_a_read_error_not_a_guess(byte[] bytes, string encodingName)
+    {
+        // An IOException, so opening and reloading report it as a file that can't be read.
+        IOException ex = Assert.Throws<UndecodableTextException>(() => TextFileCodec.Decode(bytes));
+        Assert.Equal(encodingName, ((UndecodableTextException)ex).EncodingName);
+        Assert.Contains(encodingName, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("arrow →", "→")]
     [InlineData("emoji \U0001F600 and →", "\U0001F600")]
     [InlineData("kanji 漢", "漢")]
