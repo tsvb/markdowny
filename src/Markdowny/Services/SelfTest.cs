@@ -352,9 +352,13 @@ public static class SelfTest
                 var remoteAgain = await WaitUntilAsync(async () => (await previewDoc.Preview.EvaluateAsync(PolicyScript)).Contains(" https:;"), TimeSpan.FromSeconds(5));
                 Check("web images can be turned back on", remoteAgain, await previewDoc.Preview.EvaluateAsync(PolicyScript));
 
-                await previewDoc.Preview.EvaluateAsync("document.querySelector('a[href=\"other.md\"]').click()");
+                // Switching the setting loaded a new page, which shows the document again a moment later:
+                // wait for the link before clicking it.
+                const string LinkScript = "document.querySelector('a[href=\"other.md\"]')";
+                var linkShown = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync($"!!{LinkScript}") == "true", TimeSpan.FromSeconds(5));
+                await previewDoc.Preview.EvaluateAsync($"{LinkScript}.click()");
                 var opened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
-                Check("relative .md link opens in a new tab", opened);
+                Check("relative .md link opens in a new tab", opened, linkShown ? "clicked" : "the link never appeared");
                 if (opened)
                 {
                     var other = window.Documents.First(d => d.DisplayName == "other.md");
