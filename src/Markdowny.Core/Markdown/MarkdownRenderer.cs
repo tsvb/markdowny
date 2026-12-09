@@ -63,6 +63,28 @@ public static class MarkdownRenderer
         }
     }
 
+    /// <summary>
+    /// The HTML body of a document for Export as HTML: like <see cref="ToHtml"/>, without the
+    /// <c>&lt;meta&gt;</c>, <c>&lt;base&gt;</c> and <c>&lt;link&gt;</c> elements a document could use to
+    /// redirect the page or load other files, and without Markdown images on other computers
+    /// (see <see cref="ExportSanitizer"/>). Throws <see cref="MarkdownTooDeepException"/> if it is nested too deeply.
+    /// </summary>
+    public static string ToExportHtml(string markdown)
+    {
+        string html;
+        try
+        {
+            var document = Markdig.Markdown.Parse(markdown, Pipeline);
+            ExportSanitizer.RemoveNetworkImages(document);
+            html = document.ToHtml(Pipeline);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new MarkdownTooDeepException(ex);
+        }
+        return ExportSanitizer.RemoveHeadElements(html);
+    }
+
     /// <summary>The document's headings; empty if it is nested too deeply to parse.</summary>
     public static IReadOnlyList<OutlineItem> BuildOutline(string markdown)
     {
@@ -200,11 +222,12 @@ public static class MarkdownRenderer
     /// <summary>
     /// The preview's policy allows nothing but inline styles and images from the document's
     /// folder (served from doc.markdowny), data: URLs, and, with <paramref name="allowRemoteImages"/>,
-    /// https. It blocks scripts, frames, fonts, form posts, and other base URLs. An exported page only
-    /// blocks scripts, plugins, and form posts, so its images and styles keep working wherever it is opened.
+    /// https. It blocks scripts, frames, fonts, form posts, and other base URLs. An exported page
+    /// blocks scripts, plugins, frames, workers, form posts, and other base URLs, but not images and
+    /// styles, so they keep working wherever it is opened (see also <see cref="ToExportHtml"/>).
     /// </summary>
     internal static string ContentSecurityPolicy(bool forExport, bool allowRemoteImages) => forExport
-        ? "script-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"
+        ? "script-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
         : $"default-src 'none'; img-src https://{PreviewPaths.DocumentHost} data:{(allowRemoteImages ? " https:" : string.Empty)}; style-src 'unsafe-inline'; form-action 'none'; base-uri https://{PreviewPaths.DocumentHost}";
 
     private static string PlainText(ContainerInline container)

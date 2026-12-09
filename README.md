@@ -38,7 +38,9 @@ rendered preview are there when you want them.
   front matter. Local images load from the document's folder; web images can be turned off in
   Settings. Scripts in documents are blocked, and a document can't make the app open a browser or
   reach another computer's shared folders by itself; links open in your browser when clicked.
-  **Export as HTML** (scripts in the document stay blocked in the exported page).
+  **Export as HTML**: scripts and frames in the document stay blocked in the exported page, and
+  a document can't make it redirect, load other stylesheets, or load images from another computer's
+  shared folders with Markdown image syntax.
 - **View options**: light, dark, or follow Windows; Mica window; font and size; word wrap; line
   numbers; visible whitespace; readable line width; typewriter mode; zoom.
 - **Status bar**: line and column, words, characters, reading time, line endings, encoding.
