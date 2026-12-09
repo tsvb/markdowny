@@ -27,6 +27,16 @@ public sealed partial class MainWindow : Window
     private bool _closePending;
     /// <summary>The last <see cref="RestoreSessionAsync"/>; closing waits for it.</summary>
     private Task _restoring = Task.CompletedTask;
+    /// <summary>
+    /// Saves the session a few seconds after a tab changes, so unsaved work comes back after a crash
+    /// (see <see cref="ScheduleSessionSave"/>). Started from the first change, not restarted by later
+    /// ones, so steady typing is saved every few seconds too.
+    /// </summary>
+    private readonly DispatcherTimer _sessionTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    /// <summary>The last session has been restored: saving now can't lose any of it.</summary>
+    private bool _sessionReady;
+    /// <summary>One session save at a time: each deletes the files the one before it named.</summary>
+    private readonly SemaphoreSlim _sessionLock = new(1, 1);
     /// <summary>WinUI shows one ContentDialog at a time; dialogs asked for meanwhile wait their turn (see <see cref="ShowDialogAsync"/>).</summary>
     private readonly SemaphoreSlim _dialogTurn = new(1, 1);
     private ContentDialog? _openDialog;
@@ -43,6 +53,11 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         AppWindow.Resize(new SizeInt32(Math.Max(480, settings.WindowWidth), Math.Max(360, settings.WindowHeight)));
         AppWindow.Closing += AppWindow_Closing;
+        _sessionTimer.Tick += (_, _) =>
+        {
+            _sessionTimer.Stop();
+            SafeAsync.Run(SaveSessionAsync);
+        };
         Activated += MainWindow_Activated;
         SafeAsync.Failed += OnHandlerFailed;
 
@@ -50,6 +65,10 @@ public sealed partial class MainWindow : Window
         ApplyTheme();
         RebuildRecentMenu();
     }
+
+    /// <summary>Shows <paramref name="view"/>'s tab (used by the self-test).</summary>
+    internal void Select(DocumentView view) =>
+        Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Content, view)) ?? Tabs.SelectedItem;
 
     public IEnumerable<DocumentView> Documents => Tabs.TabItems.OfType<TabViewItem>().Select(t => (DocumentView)t.Content);
 
@@ -63,12 +82,24 @@ public sealed partial class MainWindow : Window
 
     // ---------- Documents and tabs ----------
 
-    public DocumentView NewDocument()
+    /// <summary>
+    /// Opens a new Untitled tab, named <paramref name="untitledName"/> if no open tab uses that name
+    /// (an Untitled tab from the last session), else the next free "Untitled" name.
+    /// </summary>
+    public DocumentView NewDocument(string? untitledName = null)
     {
-        var view = new DocumentView(_settings, NextUntitledName());
+        var name = untitledName is not null && !Documents.Any(d => d.FilePath is null && d.UntitledName == untitledName)
+            ? untitledName
+            : NextUntitledName();
+        var view = new DocumentView(_settings, name);
         // No icon: every tab is a Markdown file, so the name alone tells them apart.
         var tab = new TabViewItem { Content = view };
-        view.StateChanged += (_, _) => UpdateTab(tab, view);
+        view.StateChanged += (_, _) =>
+        {
+            UpdateTab(tab, view);
+            ScheduleSessionSave();
+        };
+        view.Edited += (_, _) => ScheduleSessionSave();
         view.StatusChanged += (_, _) =>
         {
             if (view == ActiveDocument) UpdateStatus();
@@ -84,6 +115,7 @@ public sealed partial class MainWindow : Window
         SelectTab(tab);
         UpdateTab(tab, view);
         view.Loaded += (_, _) => view.FocusEditor();
+        ScheduleSessionSave();
         return view;
     }
 
@@ -184,10 +216,12 @@ public sealed partial class MainWindow : Window
     // ---------- Session ----------
 
     /// <summary>
-    /// Opens the files that were open when markdowny last closed, in their order, and selects the one
-    /// that was selected. For a file that can't be found now, asks whether to keep the copy saved at
-    /// closing (in a tab that saves to the file's old path) or let it go. Nothing, if reopening files
-    /// is turned off. Closing the window meanwhile waits for it to finish (see <see cref="CloseWindowAsync"/>).
+    /// Opens the tabs that were open when markdowny last closed, in their order, with any changes that
+    /// weren't saved and any Untitled tabs (hot exit), and selects the one that was selected. For a file
+    /// that can't be found now, asks whether to keep the copy kept at closing (in a tab that saves to the
+    /// file's old path) or let it go. Nothing, if reopening files is turned off. Closing the window
+    /// meanwhile waits for it to finish (see <see cref="CloseWindowAsync"/>). Once it has finished, the
+    /// session is saved every few seconds while tabs change.
     /// </summary>
     public Task RestoreSessionAsync()
     {
@@ -198,60 +232,84 @@ public sealed partial class MainWindow : Window
 
     private async Task RestoreSessionCoreAsync()
     {
+        await RestoreTabsAsync();
+        // Not if restoring failed: saving now would forget what wasn't restored. Closing saves anyway.
+        _sessionReady = true;
+        ScheduleSessionSave();
+    }
+
+    private async Task RestoreTabsAsync()
+    {
         if (App.Session is not { } store || !_settings.ReopenFiles) return;
         var session = await Task.Run(store.Load);
         if (session.Files.Count == 0) return;
 
         // Looked for all at once, off the UI thread: a file on a drive that is gone can take seconds.
-        var found = await Task.WhenAll(session.Files.Select(f => Task.Run(() => File.Exists(f.Path))));
-        var copies = await Task.WhenAll(session.Files.Select((f, i) => found[i] ? Task.FromResult<byte[]?>(null) : Task.Run(() => store.ReadCopy(f))));
-        var missing = session.Files.Where((_, i) => !found[i]).ToList();
-        var keep = missing.Count == 0 || await ConfirmKeepCopiesAsync(missing, copies.Where((_, i) => !found[i]).ToList());
+        var found = await Task.WhenAll(session.Files.Select(f => f.Path is { } path ? Task.Run(() => File.Exists(path)) : Task.FromResult(false)));
+        var copies = await Task.WhenAll(session.Files.Select((f, i) => f.Path is null || found[i] ? Task.FromResult<byte[]?>(null) : Task.Run(() => store.ReadCopy(f))));
+        var unsaved = await Task.WhenAll(session.Files.Select(f => f.Unsaved is null ? Task.FromResult<string?>(null) : Task.Run(() => store.ReadUnsaved(f))));
+        var missing = Enumerable.Range(0, session.Files.Count).Where(i => session.Files[i].Path is not null && !found[i]).ToList();
+        var keep = missing.Count == 0 || await ConfirmKeepCopiesAsync(
+            missing.Select(i => session.Files[i]).ToList(),
+            missing.Select(i => copies[i] is not null || unsaved[i] is not null).ToList());
 
         DocumentView? selected = null;
         for (var i = 0; i < session.Files.Count; i++)
         {
             var file = session.Files[i];
-            // Already open (sent by another markdowny meanwhile): left as it is, not selected in passing.
-            var view = Documents.FirstOrDefault(d => string.Equals(d.FilePath, Path.GetFullPath(file.Path), StringComparison.OrdinalIgnoreCase));
-            if (view is not null)
+            var text = unsaved[i];
+            DocumentView? view = null;
+            if (file.Path is null)
             {
-                if (!found[i]) store.DeleteCopy(file);
+                if (!string.IsNullOrEmpty(text))
+                {
+                    view = ActiveDocument is { IsPristine: true } pristine ? pristine : NewDocument(file.UntitledName);
+                    view.RestoreUnsaved(text, file.LineEnding, null);
+                }
             }
-            else if (found[i])
+            else if (found[i] || Documents.Any(d => SamePath(d, file.Path)))
             {
-                view = await OpenFileAsync(file.Path, restoring: true);
+                // Opened by another markdowny meanwhile (from File Explorer, say), it is found here and
+                // not selected in passing.
+                view = Documents.FirstOrDefault(d => SamePath(d, file.Path)) ?? await OpenFileAsync(file.Path, restoring: true);
+                // Never over changes made in the tab since (typed into while loading, or after another
+                // markdowny opened it).
+                if (view is { IsDirty: false, IsClosed: false } && text is not null) view.RestoreUnsaved(text, file.LineEnding, file.SavedHash);
             }
-            else if (keep && copies[i] is { } copy)
+            else if (keep && (copies[i] is not null || text is not null))
             {
                 view = ActiveDocument is { IsPristine: true } pristine ? pristine : NewDocument();
-                view.LoadCopy(copy, file.Path);
+                view.LoadCopy(copies[i] ?? [], file.Path);
+                if (text is not null) view.RestoreUnsaved(text, file.LineEnding, null);
             }
-            else
-            {
-                store.DeleteCopy(file);
-            }
+            // A file let go is left out of the next session save, which deletes its copy.
             if (i == session.Selected) selected = view;
         }
-        if (selected is not null && !selected.IsClosed) SelectOpenTab(selected.FilePath!);
+        if (selected is not null && !selected.IsClosed
+            && Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Content, selected)) is { } tab)
+        {
+            SelectTab(tab);
+        }
         UpdateStatus();
     }
 
+    private static bool SamePath(DocumentView view, string path) =>
+        string.Equals(view.FilePath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Says which files from the last session can't be found, and asks whether to keep the copies
-    /// saved at closing. Keeping is the default (also when dialogs are suppressed): nothing is lost
-    /// unless the user says so.
+    /// kept at closing (<paramref name="hasCopy"/> says which have one). Keeping is the default (also
+    /// when dialogs are suppressed): nothing is lost unless the user says so.
     /// </summary>
-    private async Task<bool> ConfirmKeepCopiesAsync(IReadOnlyList<SessionFile> missing, IReadOnlyList<byte[]?> copies)
+    private async Task<bool> ConfirmKeepCopiesAsync(IReadOnlyList<SessionFile> missing, IReadOnlyList<bool> hasCopy)
     {
-        var withCopy = missing.Where((_, i) => copies[i] is not null).Select(f => f.Path).ToList();
-        var lost = missing.Where((_, i) => copies[i] is null).Select(f => f.Path).ToList();
+        var withCopy = missing.Where((_, i) => hasCopy[i]).Select(f => f.Path!).ToList();
         if (SuppressDialogs) return true;
 
         static string List(IEnumerable<string> paths) => string.Join("\n", paths.Select(p => $"• {p}"));
         var notFound = missing.Count == 1
             ? $"{Path.GetFileName(missing[0].Path)} was open when markdowny last closed, but it can't be found now. It may have been deleted or moved, or be on a drive that isn't connected.\n\n{missing[0].Path}"
-            : $"These files were open when markdowny last closed, but they can't be found now. They may have been deleted or moved, or be on a drive that isn't connected.\n\n{List(missing.Select(f => f.Path))}";
+            : $"These files were open when markdowny last closed, but they can't be found now. They may have been deleted or moved, or be on a drive that isn't connected.\n\n{List(missing.Select(f => f.Path!))}";
         if (withCopy.Count == 0)
         {
             await ShowMessageAsync(missing.Count == 1 ? "File not found" : "Files not found", notFound);
@@ -259,8 +317,8 @@ public sealed partial class MainWindow : Window
         }
 
         var question = withCopy.Count == missing.Count
-            ? (withCopy.Count == 1 ? "Keep the copy markdowny saved when it closed? You can then save it again." : "Keep the copies markdowny saved when it closed? You can then save them again.")
-            : $"markdowny kept copies of these, saved when it closed:\n\n{List(withCopy)}\n\nKeep them? You can then save them again. There is no copy of the others.";
+            ? (withCopy.Count == 1 ? "Keep the copy markdowny kept when it closed? You can then save it again." : "Keep the copies markdowny kept when it closed? You can then save them again.")
+            : $"markdowny kept copies of these when it closed:\n\n{List(withCopy)}\n\nKeep them? You can then save them again. There is no copy of the others.";
         var dialog = new ContentDialog
         {
             Title = missing.Count == 1 ? "File not found" : "Files not found",
@@ -278,30 +336,59 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Remembers the files open now, with a copy of each one's saved text, so the next start opens them
-    /// again. A file that can't be found now isn't remembered: closing asked about it already, and the
-    /// user chose not to save it. Called once every close question has been answered. With reopening
-    /// files turned off, forgets the last session and its copies instead.
+    /// Saves the session a few seconds from now (see <see cref="_sessionTimer"/>): once the last
+    /// session is restored, while reopening files is on, and not while the window closes (closing
+    /// saves it itself).
     /// </summary>
-    internal async Task SaveSessionAsync()
+    private void ScheduleSessionSave()
     {
-        if (App.Session is not { } store) return;
-        if (!_settings.ReopenFiles)
+        if (!_sessionReady || !_settings.ReopenFiles || _closePending || _closeConfirmed || _sessionTimer.IsEnabled) return;
+        _sessionTimer.Start();
+    }
+
+    /// <summary>
+    /// Remembers every open tab, so the next start opens them again: each file with a copy of its saved
+    /// text, and any tab with unsaved changes (an Untitled one included) with its text. An empty Untitled
+    /// tab isn't remembered. With reopening files turned off, forgets the last session and its copies
+    /// instead. Returns false if the session couldn't be written.
+    /// </summary>
+    internal async Task<bool> SaveSessionAsync()
+    {
+        if (App.Session is not { } store) return false;
+        await _sessionLock.WaitAsync();
+        try
         {
-            await Task.Run(store.Clear);
-            return;
+            _sessionTimer.Stop();
+            if (!_settings.ReopenFiles)
+            {
+                await Task.Run(store.Clear);
+                return true;
+            }
+            var entries = new List<SessionEntry>();
+            var selected = -1;
+            foreach (var view in Documents.ToList())
+            {
+                if (view.IsClosed) continue;
+                var unsaved = view.IsDirty ? view.GetText() : null;
+                SessionEntry entry;
+                if (view.FilePath is null)
+                {
+                    if (string.IsNullOrEmpty(unsaved)) continue;
+                    entry = new SessionEntry(null, null) { UntitledName = view.UntitledName, Unsaved = unsaved, LineEnding = view.LineEnding };
+                }
+                else
+                {
+                    entry = new SessionEntry(view.FilePath, view.GetSavedCopy()) { Unsaved = unsaved, SavedHash = view.SavedHash, LineEnding = view.LineEnding };
+                }
+                if (view == ActiveDocument) selected = entries.Count;
+                entries.Add(entry);
+            }
+            return await Task.Run(() => store.Save(entries, selected));
         }
-        var views = Documents.Where(d => d.FilePath is not null).ToList();
-        var found = await Task.WhenAll(views.Select(v => Task.Run(() => File.Exists(v.FilePath!))));
-        var files = new List<(string Path, byte[]? Copy)>();
-        var selected = -1;
-        for (var i = 0; i < views.Count; i++)
+        finally
         {
-            if (!found[i]) continue;
-            if (views[i] == ActiveDocument) selected = files.Count;
-            files.Add((views[i].FilePath!, views[i].GetSavedCopy()));
+            _sessionLock.Release();
         }
-        await Task.Run(() => store.Save(files, selected));
     }
 
     /// <summary>
@@ -497,6 +584,7 @@ public sealed partial class MainWindow : Window
         if (tab is null) return;
         view.Close();
         Tabs.TabItems.Remove(tab);
+        ScheduleSessionSave();
     }
 
     /// <summary>
@@ -603,6 +691,8 @@ public sealed partial class MainWindow : Window
     private void UpdateTab(TabViewItem tab, DocumentView view)
     {
         tab.Header = view.IsDirty ? $"{view.DisplayName} •" : view.DisplayName;
+        // The dot means nothing read aloud: say it.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(tab, view.IsDirty ? $"{view.DisplayName}, unsaved changes" : view.DisplayName);
         ToolTipService.SetToolTip(tab, view.FilePath ?? view.DisplayName);
         if (view == ActiveDocument) UpdateTitle();
     }
@@ -627,6 +717,7 @@ public sealed partial class MainWindow : Window
         StatsText.Text = $"{stats.Words:N0} words · {stats.Characters:N0} characters{minutes}";
         var mixed = view.Format.HadMixedLineEndings;
         LineEndingButton.Content = mixed ? $"{view.LineEnding} (mixed)" : view.LineEnding.ToString();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LineEndingButton, $"Line endings: {LineEndingButton.Content}");
         ToolTipService.SetToolTip(LineEndingButton, mixed
             ? $"This file has mixed line endings. Saving it will use {view.LineEnding} on every line."
             : "Line endings");
@@ -644,6 +735,7 @@ public sealed partial class MainWindow : Window
     {
         var active = ActiveDocument;
         foreach (var view in Documents) view.IsActive = ReferenceEquals(view, active);
+        ScheduleSessionSave();
         UpdateTitle();
         UpdateStatus();
         ActiveDocument?.FocusEditor();
@@ -664,37 +756,16 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Closes the window after asking about unsaved changes. The title bar, Alt+F4, and File > Exit
-    /// all come here; a request made while a save prompt is already open is ignored. Any other open
-    /// dialog (settings, go to line, a tab's save prompt) is dismissed first, as if canceled.
+    /// Closes the window. With reopening files on (hot exit), nothing is asked: every tab, with its
+    /// unsaved changes, comes back at the next start. Otherwise asks about unsaved changes first. The
+    /// title bar, Alt+F4, and File > Exit all come here; a request made while closing is already under
+    /// way is ignored. Any other open dialog (settings, go to line, a tab's save prompt) is dismissed
+    /// first, as if canceled.
     /// </summary>
     internal async Task CloseWindowAsync()
     {
         if (_closeConfirmed || _closePending) return;
-        _closePending = true;
-        try
-        {
-            _openDialog?.Hide();
-            // Closed while last session's files are still opening (at the "File not found" question,
-            // which hiding it answers as Keep, or while a slow drive is read): wait until each has its
-            // tab, so the session saved below still lists them and no kept copy is deleted. A restore
-            // that failed was reported where it ran.
-            await Task.WhenAny(_restoring);
-            // Every file is looked for at once, so files on a slow network share don't wait in turn.
-            var documents = Documents.ToList();
-            var missing = await Task.WhenAll(documents.Select(d => d.IsFileMissingAsync()));
-            foreach (var (view, fileMissing) in documents.Zip(missing))
-            {
-                if (view.IsClosed || !(view.IsDirty || fileMissing)) continue;
-                if (!await ConfirmSaveAsync(view, fileMissing)) return;
-            }
-            // While closing is still pending, so no file from another markdowny opens meanwhile.
-            await SaveSessionAsync();
-        }
-        finally
-        {
-            _closePending = false;
-        }
+        if (!await PrepareToCloseAsync()) return;
 
         _closeConfirmed = true;
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
@@ -706,6 +777,56 @@ public sealed partial class MainWindow : Window
         // After saving: a markdowny started from now on opens its own window, and reads these settings.
         SingleInstance.Primary?.Stop();
         Close();
+    }
+
+    /// <summary>
+    /// Everything closing does before the window goes: saves the session (hot exit) or asks about
+    /// unsaved changes. Returns false if the user canceled, or if closing is already under way. The
+    /// self-test calls it directly, to check closing without ending the app.
+    /// </summary>
+    internal async Task<bool> PrepareToCloseAsync()
+    {
+        if (_closePending) return false;
+        _closePending = true;
+        try
+        {
+            _openDialog?.Hide();
+            // Closed while last session's files are still opening (at the "File not found" question,
+            // which hiding it answers as Keep, or while a slow drive is read): wait until each has its
+            // tab, so the session saved below still lists them and no kept copy is deleted. A restore
+            // that failed was reported where it ran.
+            await Task.WhenAny(_restoring);
+            _sessionTimer.Stop();
+            // Hot exit: unsaved changes, Untitled tabs, and files deleted on disk are all kept in the
+            // session. Only if it can't be written are the questions asked, so nothing is lost silently.
+            // While closing is still pending, so no file from another markdowny opens meanwhile.
+            if (_settings.ReopenFiles && await SaveSessionAsync()) return true;
+
+            // Every file is looked for at once, so files on a slow network share don't wait in turn.
+            var documents = Documents.ToList();
+            var missing = await Task.WhenAll(documents.Select(d => d.IsFileMissingAsync()));
+            foreach (var (view, fileMissing) in documents.Zip(missing))
+            {
+                if (view.IsClosed || !(view.IsDirty || fileMissing)) continue;
+                if (!await ConfirmSaveAsync(view, fileMissing)) return false;
+            }
+            await SaveSessionAsync();
+            return true;
+        }
+        finally
+        {
+            _closePending = false;
+        }
+    }
+
+    /// <summary>
+    /// Stops saving the session until the next <see cref="RestoreSessionAsync"/>, as when markdowny ends.
+    /// For the self-test, which stands in for a restart by closing the tabs and restoring the session.
+    /// </summary>
+    internal void PauseSessionSaves()
+    {
+        _sessionReady = false;
+        _sessionTimer.Stop();
     }
 
     private void MainWindow_Activated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
@@ -751,8 +872,26 @@ public sealed partial class MainWindow : Window
         var action = Shortcut(ctrl, shift, alt, e.Key);
         if (action is null) return;
         e.Handled = true;
+        // A key pressed in the preview's WebView2 can reach the window twice: as the WebView2
+        // forwards it, and as the window's own input. One press runs its shortcut once; a key
+        // held down still repeats (WasKeyDown).
+        if (!e.KeyStatus.WasKeyDown)
+        {
+            var now = Environment.TickCount64;
+            if (e.Key == _lastShortcutKey && now - _lastShortcutTime < DuplicateKeyWindowMs) return;
+            (_lastShortcutKey, _lastShortcutTime) = (e.Key, now);
+        }
+        ShortcutsRun++;
         action();
     }
+
+    /// <summary>Two presses of one shortcut this close together are one press seen twice (see Root_PreviewKeyDown).</summary>
+    private const long DuplicateKeyWindowMs = 50;
+    private VirtualKey _lastShortcutKey;
+    private long _lastShortcutTime;
+
+    /// <summary>How many keyboard shortcuts have run (used by the self-test).</summary>
+    internal int ShortcutsRun { get; private set; }
 
     private Action? Shortcut(bool ctrl, bool shift, bool alt, VirtualKey key)
     {
@@ -791,6 +930,11 @@ public sealed partial class MainWindow : Window
             (true, false, false, Minus or VirtualKey.Subtract) => () => Zoom(-10),
             (true, false, false, VirtualKey.Number0) => () => Zoom(0),
             (true, false, false, Comma) => () => Settings_Click(this, new RoutedEventArgs()),
+            // The way between the outline, the editor, and the preview from the keyboard (Tab indents in the editor).
+            (false, false, false, VirtualKey.F6) => () => ActiveDocument?.FocusNextPane(backwards: false),
+            (false, true, false, VirtualKey.F6) => () => ActiveDocument?.FocusNextPane(backwards: true),
+            // To the menus, as in other Windows apps (Alt shows their access keys).
+            (false, false, false, VirtualKey.F10) => () => FocusMenu(),
             _ => null,
         };
     }
@@ -805,9 +949,19 @@ public sealed partial class MainWindow : Window
         Tabs.SelectedIndex = (Tabs.SelectedIndex + step + count) % count;
     }
 
+    /// <summary>The menu bar (used by the self-test).</summary>
+    internal MenuBar Menu => AppMenu;
+
+    private void FocusMenu()
+    {
+        if (AppMenu.Items.FirstOrDefault() is { } first) first.Focus(FocusState.Keyboard);
+    }
+
     private void Format(Func<EditorState, LineEdit?> command)
     {
         if (ActiveDocument is not { } view) return;
+        // Ctrl+B in the find box, say, is not for the document behind it.
+        if (FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox box && box != view.InputBox) return;
         view.Run(command);
         view.FocusEditor();
     }
@@ -1068,7 +1222,8 @@ public sealed partial class MainWindow : Window
             dialog.ApplyTo(_settings);
             ApplySettingsToAll();
             // Turned off: the copies of the files' text kept for reopening go now, not at closing.
-            if (reopened && !_settings.ReopenFiles && App.Session is { } store) await Task.Run(store.Clear);
+            // Turned on: saved from now on, so a crash doesn't lose unsaved work.
+            if (reopened != _settings.ReopenFiles && _sessionReady) await SaveSessionAsync();
         }
     }
 

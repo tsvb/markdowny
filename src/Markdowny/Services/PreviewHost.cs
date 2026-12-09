@@ -97,6 +97,12 @@ public sealed class PreviewHost
     /// <summary>The message shown in place of the preview, if it stopped (used by the self-test).</summary>
     internal string? Message { get; private set; }
 
+    /// <summary>
+    /// What takes the keyboard focus for the preview: the WebView2, or the message shown in its place;
+    /// null when there is neither.
+    /// </summary>
+    public UIElement? FocusTarget => (UIElement?)_session?.View ?? _host.Child;
+
     /// <summary>The current page's WebView2 core, if it has one (used by the self-test).</summary>
     internal CoreWebView2? Core => _session?.Core;
 
@@ -177,7 +183,11 @@ public sealed class PreviewHost
             if (s_environment == environmentTask) s_environment = null;
             throw;
         }
-        await session.View.EnsureCoreWebView2Async(environment);
+        // Keys pressed in the page pass through the app first, so its shortcuts (Ctrl+Tab, Ctrl+S,
+        // F3...) work while the preview has the focus, as they do everywhere else in the window.
+        var controllerOptions = environment.CreateCoreWebView2ControllerOptions();
+        controllerOptions.AllowHostInputProcessing = true;
+        await session.View.EnsureCoreWebView2Async(environment, controllerOptions);
         var core = session.Core = session.View.CoreWebView2;
         if (session.Ended)
         {
