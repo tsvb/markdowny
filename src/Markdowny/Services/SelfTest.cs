@@ -205,14 +205,17 @@ public static class SelfTest
                     // CI's desktop keeps another program in front, so keys from the keyboard go there.
                     // F3 is posted to the preview's browser window instead, which takes it as typed.
                     var children = NativeKeys.Descendants(hwnd);
-                    var browser = children.FirstOrDefault(c => c.Class == "Chrome_RenderWidgetHostHWND");
+                    // The browser's window in the app's; the key goes to whichever of the browser's
+                    // windows has its thread's focus, as a typed key would.
+                    var browser = children.FirstOrDefault(c => c.Class.StartsWith("Chrome_", StringComparison.Ordinal)).Window;
+                    var target = browser == 0 ? 0 : NativeKeys.FocusOnThreadOf(browser) is var focus and not 0 ? focus : browser;
                     var runBefore = window.ShortcutsRun;
-                    var posted = browser.Window != 0 && NativeKeys.PostPress(browser.Window, Windows.System.VirtualKey.F3);
+                    var posted = target != 0 && NativeKeys.PostPress(target, Windows.System.VirtualKey.F3);
                     await WaitUntil(() => window.ShortcutsRun > runBefore, TimeSpan.FromSeconds(3));
                     await Task.Delay(300);
                     Check("F3 works while the preview has the focus, once per press",
                         posted && window.ShortcutsRun == runBefore + 1,
-                        $"posted={posted} shortcuts run {window.ShortcutsRun - runBefore}; windows: {string.Join(", ", children.Select(c => c.Class).Distinct())}");
+                        $"posted={posted} to {(target == 0 ? "nothing" : NativeKeys.ClassOf(target))}, shortcuts run {window.ShortcutsRun - runBefore}; windows: {string.Join(", ", children.Select(c => c.Class).Distinct())}");
                 }
                 else
                 {

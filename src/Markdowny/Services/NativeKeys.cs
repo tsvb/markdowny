@@ -113,6 +113,39 @@ internal static class NativeKeys
     [DllImport("user32.dll")]
     private static extern uint MapVirtualKey(uint code, uint mapType);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public int Size;
+        public uint Flags;
+        public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretRect;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+
+    /// <summary>The window that has the keyboard focus on <paramref name="window"/>'s thread, if any.</summary>
+    public static nint FocusOnThreadOf(nint window)
+    {
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+        return GetGUIThreadInfo(GetWindowThreadProcessId(window, out _), ref info) ? info.Focus : 0;
+    }
+
+    /// <summary>The class name of <paramref name="window"/>.</summary>
+    public static string ClassOf(nint window)
+    {
+        var name = new System.Text.StringBuilder(256);
+        GetClassName(window, name, name.Capacity);
+        return name.ToString();
+    }
+
     /// <summary>The class names of <paramref name="window"/>'s descendants, with their handles.</summary>
     public static List<(nint Window, string Class)> Descendants(nint window)
     {
