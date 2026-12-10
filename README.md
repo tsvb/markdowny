@@ -159,7 +159,7 @@ not end those of a markdowny you have open.
 
 | Path | Contents |
 | --- | --- |
-| `src/Markdowny.Core` | UI-free logic: formatting commands, list continuation, find and replace, file encoding and line endings, changed-on-disk rules, Markdown rendering (Markdig), outline, statistics, link handling, preview scripts, the single-instance message format, settings. |
+| `src/Markdowny.Core` | UI-free logic: formatting commands, list continuation, find and replace, file encoding and line endings, changed-on-disk rules, Markdown rendering (Markdig; after an edit, only the blocks around it are parsed again), outline, statistics, link handling, preview scripts, the single-instance message format, settings. |
 | `src/Markdowny` | The WinUI 3 app: window, tabs, menus, editor host ([TextControlBox](https://github.com/FrozenAssassine/TextControlBox-WinUI)), preview (WebView2), self-test. |
 | `tests/Markdowny.Core.Tests` | xUnit tests for the core library. |
 | `samples/` | Documents for trying features. |
