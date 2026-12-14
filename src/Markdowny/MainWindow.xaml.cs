@@ -445,6 +445,18 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task AutoSaveAsync(DocumentView view)
     {
+        try
+        {
+            await AutoSaveCoreAsync(view);
+        }
+        finally
+        {
+            view.AutoSavesFinished++;
+        }
+    }
+
+    private async Task AutoSaveCoreAsync(DocumentView view)
+    {
         if (!view.IsDirty || view.FilePath is null) return;
         if (view.IsSaving)
         {

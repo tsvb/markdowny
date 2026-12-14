@@ -24,6 +24,11 @@ Thanks for helping. Bug reports, ideas, and pull requests are welcome.
 - Behavior that needs the real window (file round-trips, WebView2 preview) is covered by the
   self-test in `src/Markdowny/Services/SelfTest.cs`. Extend it when you change those areas, and
   run it with `Markdowny.exe --self-test <log path>`.
+  - Add checks to the part they belong to, or add a part to the list in `RunAsync`. A part that
+    throws fails, and the run goes on with the next one.
+  - Wait for what must happen with `WaitUntil` (or `WaitUntilAsync`), never with a fixed
+    `Task.Delay`: a slow CI machine then only takes longer instead of failing. Use `QuietPeriod`
+    only to give something that mustn't happen a chance to happen.
 
 ## Icon and graphics
 

@@ -32,566 +32,620 @@ public static class SelfTest
             // Saved as it goes, so a run that hangs or crashes shows how far it got.
             WriteLog(log, logPath);
         }
+        // Checks that need what an earlier part made, when that part failed (and was counted then).
+        void Skip(string name, string why)
+        {
+            log.Append("SKIP ").Append(name).Append(" :: ").AppendLine(why);
+            WriteLog(log, logPath);
+        }
 
         var folder = Path.Combine(Path.GetTempPath(), $"markdowny-selftest-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
-        try
+        // Shared by the parts below: the first file opened, and the document the preview is checked with.
+        var crlfPath = Path.Combine(folder, "crlf.md");
+        var markdownPath = Path.Combine(folder, "preview.md");
+        DocumentView? doc = null, previewDoc = null;
+
+        // Each part runs on its own: an exception fails that part, and the run goes on with the next
+        // one once what the failed part left open is closed (see RecoverAsync).
+        var parts = new List<(string Name, Func<Task> Run)>
         {
-            await Task.Delay(500);
-
-            // 1. Files round-trip byte for byte (BOM + CRLF, and LF without a final newline).
-            var crlfPath = Path.Combine(folder, "crlf.md");
-            var crlfBytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("# Tïtle\r\n\r\n- item\r\nlast line\r\n")).ToArray();
-            await File.WriteAllBytesAsync(crlfPath, crlfBytes);
-            var doc = await window.OpenFileAsync(crlfPath);
-            Check("open file", doc is not null);
-            if (doc is null) return Finish(log, logPath, failures);
-            Check("detects BOM and CRLF", doc.Format.HasBom && doc.LineEnding == Core.Documents.LineEndingKind.CRLF, $"{doc.Format.EncodingName} {doc.LineEnding}");
-            Check("not dirty after open", !doc.IsDirty);
-            await window.SaveAsync(doc);
-            var saved = await File.ReadAllBytesAsync(crlfPath);
-            Check("BOM+CRLF file saves unchanged", saved.SequenceEqual(crlfBytes), Convert.ToHexString(saved));
-
-            var lfPath = Path.Combine(folder, "lf.md");
-            var lfBytes = Encoding.UTF8.GetBytes("line one\nline two");
-            await File.WriteAllBytesAsync(lfPath, lfBytes);
-            var lfDoc = await window.OpenFileAsync(lfPath);
-            await window.SaveAsync(lfDoc!);
-            var lfSaved = await File.ReadAllBytesAsync(lfPath);
-            Check("LF file without final newline saves unchanged", lfSaved.SequenceEqual(lfBytes), Encoding.UTF8.GetString(lfSaved).Replace("\n", "\\n"));
-
-            var mixedPath = Path.Combine(folder, "mixed.md");
-            await File.WriteAllBytesAsync(mixedPath, Encoding.UTF8.GetBytes("one\r\ntwo\nthree\r\n"));
-            var mixedDoc = await window.OpenFileAsync(mixedPath);
-            Check("mixed line endings detected (most common wins)", mixedDoc!.Format.HadMixedLineEndings && mixedDoc.LineEnding == Core.Documents.LineEndingKind.CRLF, $"{mixedDoc.LineEnding}");
-            // The editor keeps one line ending, so saving converts the file; the status bar says so.
-            await window.SaveAsync(mixedDoc);
-            var mixedSaved = Encoding.UTF8.GetString(await File.ReadAllBytesAsync(mixedPath));
-            Check("mixed line endings save as the most common one", mixedSaved == "one\r\ntwo\r\nthree\r\n", Escape(mixedSaved));
-            Check("saving clears the mixed line endings flag", !mixedDoc.Format.HadMixedLineEndings);
-            await window.CloseDocumentAsync(mixedDoc);
-
-            // After opening, analysis compares the editor's text with the file's text: a file nobody
-            // edited must stay clean, whatever its line endings or unusual separators.
-            foreach (var (name, content) in new[]
+            ("files open and save byte for byte", async () =>
             {
-                ("clean-crlf.md", "# A\r\n\r\nb\r\n"),
-                ("clean-cr.md", "# A\r\rb\r"),
-                ("clean-lf-no-final.md", "# A\n\nb"),
-                ("clean-separators.md", "a\fb\u2028c\u0085d\u2029e\u000Bf\n\tg\n"),
-            })
+                // The window's content is loaded before anything is opened in it.
+                await WaitUntil(() => window.Content is FrameworkElement { IsLoaded: true, XamlRoot: not null }, TimeSpan.FromSeconds(10));
+
+                // 1. Files round-trip byte for byte (BOM + CRLF, and LF without a final newline).
+                var crlfBytes = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("# Tïtle\r\n\r\n- item\r\nlast line\r\n")).ToArray();
+                await File.WriteAllBytesAsync(crlfPath, crlfBytes);
+                doc = await window.OpenFileAsync(crlfPath);
+                Check("open file", doc is not null);
+                if (doc is null) return;
+                Check("detects BOM and CRLF", doc.Format.HasBom && doc.LineEnding == Core.Documents.LineEndingKind.CRLF, $"{doc.Format.EncodingName} {doc.LineEnding}");
+                Check("not dirty after open", !doc.IsDirty);
+                await window.SaveAsync(doc);
+                var saved = await File.ReadAllBytesAsync(crlfPath);
+                Check("BOM+CRLF file saves unchanged", saved.SequenceEqual(crlfBytes), Convert.ToHexString(saved));
+
+                var lfPath = Path.Combine(folder, "lf.md");
+                var lfBytes = Encoding.UTF8.GetBytes("line one\nline two");
+                await File.WriteAllBytesAsync(lfPath, lfBytes);
+                var lfDoc = await window.OpenFileAsync(lfPath);
+                await window.SaveAsync(lfDoc!);
+                var lfSaved = await File.ReadAllBytesAsync(lfPath);
+                Check("LF file without final newline saves unchanged", lfSaved.SequenceEqual(lfBytes), Encoding.UTF8.GetString(lfSaved).Replace("\n", "\\n"));
+
+                var mixedPath = Path.Combine(folder, "mixed.md");
+                await File.WriteAllBytesAsync(mixedPath, Encoding.UTF8.GetBytes("one\r\ntwo\nthree\r\n"));
+                var mixedDoc = await window.OpenFileAsync(mixedPath);
+                Check("mixed line endings detected (most common wins)", mixedDoc!.Format.HadMixedLineEndings && mixedDoc.LineEnding == Core.Documents.LineEndingKind.CRLF, $"{mixedDoc.LineEnding}");
+                // The editor keeps one line ending, so saving converts the file; the status bar says so.
+                await window.SaveAsync(mixedDoc);
+                var mixedSaved = Encoding.UTF8.GetString(await File.ReadAllBytesAsync(mixedPath));
+                Check("mixed line endings save as the most common one", mixedSaved == "one\r\ntwo\r\nthree\r\n", Escape(mixedSaved));
+                Check("saving clears the mixed line endings flag", !mixedDoc.Format.HadMixedLineEndings);
+                await window.CloseDocumentAsync(mixedDoc);
+
+                // After opening, analysis compares the editor's text with the file's text: a file nobody
+                // edited must stay clean, whatever its line endings or unusual separators.
+                foreach (var (name, content) in new[]
+                {
+                    ("clean-crlf.md", "# A\r\n\r\nb\r\n"),
+                    ("clean-cr.md", "# A\r\rb\r"),
+                    ("clean-lf-no-final.md", "# A\n\nb"),
+                    ("clean-separators.md", "a\fb\u2028c\u0085d\u2029e\u000Bf\n\tg\n"),
+                })
+                {
+                    var cleanPath = Path.Combine(folder, name);
+                    await File.WriteAllTextAsync(cleanPath, content, new UTF8Encoding(false));
+                    var cleanDoc = (await window.OpenFileAsync(cleanPath))!;
+                    var openedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var analyzed = await WaitUntil(() => cleanDoc.AnalysisWorkerDoneAt > openedAt, TimeSpan.FromSeconds(5));
+                    Check($"not dirty after open and analysis: {name}", analyzed && !cleanDoc.IsDirty, $"analyzed={analyzed} dirty={cleanDoc.IsDirty}");
+                    await window.CloseDocumentAsync(cleanDoc);
+                }
+            }),
+            ("editing commands", async () =>
             {
-                var cleanPath = Path.Combine(folder, name);
-                await File.WriteAllTextAsync(cleanPath, content, new UTF8Encoding(false));
-                var cleanDoc = (await window.OpenFileAsync(cleanPath))!;
-                var openedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-                var analyzed = await WaitUntil(() => cleanDoc.AnalysisWorkerDoneAt > openedAt, TimeSpan.FromSeconds(5));
-                Check($"not dirty after open and analysis: {name}", analyzed && !cleanDoc.IsDirty, $"analyzed={analyzed} dirty={cleanDoc.IsDirty}");
-                await window.CloseDocumentAsync(cleanDoc);
-            }
+                // 2. Editing commands through the adapter.
+                var view = window.NewDocument();
+                await WaitUntil(() => view.IsLoaded && view.TextEditor.ActualHeight > 0, TimeSpan.FromSeconds(5));
+                var editor = view.TextEditor;
+                // TabView's default style aligns it to the top, which once let it shrink to one line.
+                Check("editor fills the tab area", view.ActualHeight > 200 && editor.ActualHeight > 200, $"{view.ActualHeight:0} / {editor.ActualHeight:0}");
+                var pairs = string.Join(" ", (editor.SyntaxHighlighting?.AutoPairingPair ?? []).Select(p => $"{p.Value}{p.Pair}"));
+                Check("selection wrapping pairs configured", pairs.Contains("**") && pairs.Contains("[]"), pairs);
+                Check("new document uses LF", view.LineEnding == Core.Documents.LineEndingKind.LF);
+                Check("first untitled tab is named Untitled", view.DisplayName == "Untitled", view.DisplayName);
 
-            // 2. Editing commands through the adapter.
-            var view = window.NewDocument();
-            await Task.Delay(300);
-            var editor = view.TextEditor;
-            // TabView's default style aligns it to the top, which once let it shrink to one line.
-            Check("editor fills the tab area", view.ActualHeight > 200 && editor.ActualHeight > 200, $"{view.ActualHeight:0} / {editor.ActualHeight:0}");
-            var pairs = string.Join(" ", (editor.SyntaxHighlighting?.AutoPairingPair ?? []).Select(p => $"{p.Value}{p.Pair}"));
-            Check("selection wrapping pairs configured", pairs.Contains("**") && pairs.Contains("[]"), pairs);
-            Check("new document uses LF", view.LineEnding == Core.Documents.LineEndingKind.LF);
-            Check("first untitled tab is named Untitled", view.DisplayName == "Untitled", view.DisplayName);
+                editor.LoadText("hello world\nsecond");
+                editor.LineEnding = LineEnding.LF;
+                editor.SetSelection(0, 5);
+                view.Run(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Bold));
+                Check("bold wraps selection", editor.GetText() == "**hello** world\nsecond", Escape(editor.GetText()));
+                Check("bold keeps text selected", editor.SelectedText == "hello", editor.SelectedText);
 
-            editor.LoadText("hello world\nsecond");
-            editor.LineEnding = LineEnding.LF;
-            editor.SetSelection(0, 5);
-            view.Run(s => MarkdownFormatter.ToggleInline(s, InlineStyle.Bold));
-            Check("bold wraps selection", editor.GetText() == "**hello** world\nsecond", Escape(editor.GetText()));
-            Check("bold keeps text selected", editor.SelectedText == "hello", editor.SelectedText);
+                editor.LoadText("- one");
+                editor.LineEnding = LineEnding.LF;
+                editor.SetCursorPosition(0, 5);
+                view.Run(ListContinuation.OnEnter);
+                Check("enter continues list", editor.GetText() == "- one\n- ", Escape(editor.GetText()));
+                Check("caret after new marker", editor.CursorPosition.LineNumber == 1 && editor.CursorPosition.CharacterPosition == 2,
+                    $"{editor.CursorPosition.LineNumber}:{editor.CursorPosition.CharacterPosition}");
+                editor.Undo();
+                Check("list continuation undoes in one step", editor.GetText() == "- one", Escape(editor.GetText()));
 
-            editor.LoadText("- one");
-            editor.LineEnding = LineEnding.LF;
-            editor.SetCursorPosition(0, 5);
-            view.Run(ListContinuation.OnEnter);
-            Check("enter continues list", editor.GetText() == "- one\n- ", Escape(editor.GetText()));
-            Check("caret after new marker", editor.CursorPosition.LineNumber == 1 && editor.CursorPosition.CharacterPosition == 2,
-                $"{editor.CursorPosition.LineNumber}:{editor.CursorPosition.CharacterPosition}");
-            editor.Undo();
-            Check("list continuation undoes in one step", editor.GetText() == "- one", Escape(editor.GetText()));
+                editor.LoadText("a\r\nb\r\nc");
+                editor.LineEnding = LineEnding.CRLF;
+                EditorAdapter.Select(editor, new TextPos(1, 0), new TextPos(2, 1));
+                view.Run(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.BulletList));
+                Check("bullet list on CRLF lines", editor.GetText() == "a\r\n- b\r\n- c", Escape(editor.GetText()));
+                Check("selection maps CRLF indexes", editor.SelectedText.Replace("\r", "") == "- b\n- c", Escape(editor.SelectedText));
 
-            editor.LoadText("a\r\nb\r\nc");
-            editor.LineEnding = LineEnding.CRLF;
-            EditorAdapter.Select(editor, new TextPos(1, 0), new TextPos(2, 1));
-            view.Run(s => MarkdownFormatter.ToggleBlock(s, BlockStyle.BulletList));
-            Check("bullet list on CRLF lines", editor.GetText() == "a\r\n- b\r\n- c", Escape(editor.GetText()));
-            Check("selection maps CRLF indexes", editor.SelectedText.Replace("\r", "") == "- b\n- c", Escape(editor.SelectedText));
+                // Line commands through the editor, on CRLF lines.
+                editor.LoadText("one\r\ntwo\r\nthree");
+                editor.LineEnding = LineEnding.CRLF;
+                editor.SetCursorPosition(1, 1);
+                view.Run(s => LineCommands.Move(s, up: true));
+                Check("move line up", editor.GetText() == "two\r\none\r\nthree" && view.Caret == new TextPos(0, 1), $"{Escape(editor.GetText())} caret {view.Caret}");
+                editor.Undo();
+                Check("moving a line undoes in one step", editor.GetText() == "one\r\ntwo\r\nthree", Escape(editor.GetText()));
+                editor.SetCursorPosition(2, 0);
+                view.Run(LineCommands.Duplicate);
+                Check("duplicate the last line", editor.GetText() == "one\r\ntwo\r\nthree\r\nthree" && view.Caret == new TextPos(3, 0), $"{Escape(editor.GetText())} caret {view.Caret}");
+                view.Run(LineCommands.Delete);
+                Check("delete the last line", editor.GetText() == "one\r\ntwo\r\nthree" && view.Caret.Line == 2, $"{Escape(editor.GetText())} caret {view.Caret}");
+                EditorAdapter.Select(editor, new TextPos(0, 0), new TextPos(2, 5));
+                view.Run(s => LineCommands.Sort(s));
+                Check("sort lines", editor.GetText() == "one\r\nthree\r\ntwo", Escape(editor.GetText()));
 
-            // Line commands through the editor, on CRLF lines.
-            editor.LoadText("one\r\ntwo\r\nthree");
-            editor.LineEnding = LineEnding.CRLF;
-            editor.SetCursorPosition(1, 1);
-            view.Run(s => LineCommands.Move(s, up: true));
-            Check("move line up", editor.GetText() == "two\r\none\r\nthree" && view.Caret == new TextPos(0, 1), $"{Escape(editor.GetText())} caret {view.Caret}");
-            editor.Undo();
-            Check("moving a line undoes in one step", editor.GetText() == "one\r\ntwo\r\nthree", Escape(editor.GetText()));
-            editor.SetCursorPosition(2, 0);
-            view.Run(LineCommands.Duplicate);
-            Check("duplicate the last line", editor.GetText() == "one\r\ntwo\r\nthree\r\nthree" && view.Caret == new TextPos(3, 0), $"{Escape(editor.GetText())} caret {view.Caret}");
-            view.Run(LineCommands.Delete);
-            Check("delete the last line", editor.GetText() == "one\r\ntwo\r\nthree" && view.Caret.Line == 2, $"{Escape(editor.GetText())} caret {view.Caret}");
-            EditorAdapter.Select(editor, new TextPos(0, 0), new TextPos(2, 5));
-            view.Run(s => LineCommands.Sort(s));
-            Check("sort lines", editor.GetText() == "one\r\nthree\r\ntwo", Escape(editor.GetText()));
+                editor.LoadText("Title");
+                editor.SetCursorPosition(0, 2);
+                view.Run(s => MarkdownFormatter.SetHeading(s, 2));
+                Check("heading", editor.GetText() == "## Title", editor.GetText());
 
-            editor.LoadText("Title");
-            editor.SetCursorPosition(0, 2);
-            view.Run(s => MarkdownFormatter.SetHeading(s, 2));
-            Check("heading", editor.GetText() == "## Title", editor.GetText());
-
-            editor.SetCursorPosition(0, 4);
-            await Task.Delay(100);
-            Check("caret position reported 0-based", view.Caret == new TextPos(0, 4), view.Caret.ToString());
-
-            // Accessibility: the editor's hidden input box is what a screen reader reads, so it is
-            // named, and caret moves are announced while it has the focus.
-            Check("editor input box is named for screen readers",
-                view.InputBox is { } inputBox && AutomationProperties.GetName(inputBox) == $"{view.DisplayName}, Markdown editor",
-                view.InputBox is null ? "no input box" : AutomationProperties.GetName(view.InputBox));
-            view.FocusEditor();
-            if (await WaitUntil(() => view.InputBox?.FocusState is not (null or FocusState.Unfocused), TimeSpan.FromSeconds(3)))
-            {
-                editor.SetCursorPosition(0, 0);
-                view.AnnounceSelection();
                 editor.SetCursorPosition(0, 4);
-                view.AnnounceSelection();
-                Check("moving the caret announces the word", view.LastAnnouncement?.Contains("Title") == true, view.LastAnnouncement ?? "nothing");
-                editor.SetSelection(3, 5);
-                view.AnnounceSelection();
-                Check("selecting announces the selection", view.LastAnnouncement == "Title, selected", view.LastAnnouncement ?? "nothing");
-            }
-            else
-            {
-                Check("editor takes the focus for announcements", false, view.InputBox?.FocusState.ToString() ?? "no input box");
-            }
-            var unkeyed = new List<string>();
-            foreach (var top in window.Menu.Items)
-            {
-                if (string.IsNullOrEmpty(top.AccessKey)) unkeyed.Add(top.Title);
-                foreach (var item in top.Items.OfType<MenuFlyoutItemBase>().Where(i => i is not MenuFlyoutSeparator))
+                await WaitUntil(() => view.Caret == new TextPos(0, 4), TimeSpan.FromSeconds(2));
+                Check("caret position reported 0-based", view.Caret == new TextPos(0, 4), view.Caret.ToString());
+
+                // Accessibility: the editor's hidden input box is what a screen reader reads, so it is
+                // named, and caret moves are announced while it has the focus.
+                Check("editor input box is named for screen readers",
+                    view.InputBox is { } inputBox && AutomationProperties.GetName(inputBox) == $"{view.DisplayName}, Markdown editor",
+                    view.InputBox is null ? "no input box" : AutomationProperties.GetName(view.InputBox));
+                view.FocusEditor();
+                if (await WaitUntil(() => view.InputBox?.FocusState is not (null or FocusState.Unfocused), TimeSpan.FromSeconds(3)))
                 {
-                    if (string.IsNullOrEmpty(item.AccessKey)) unkeyed.Add($"{top.Title} > {(item as MenuFlyoutItem)?.Text ?? (item as MenuFlyoutSubItem)?.Text}");
-                }
-            }
-            Check("every menu item has an access key", unkeyed.Count == 0, string.Join(", ", unkeyed));
-
-            // Find and replace through the find bar, on CRLF lines.
-            editor.LoadText("# One\r\ntext  \r\n## Two\r\nlast");
-            editor.LineEnding = LineEnding.CRLF;
-            editor.SetCursorPosition(0, 0);
-            view.ShowFind(replace: true);
-            view.SetFind("two");
-            Check("find plain text, any case", editor.SelectedText == "Two" && view.FindStatusText == "1 of 1", $"'{editor.SelectedText}' {view.FindStatusText}");
-            view.SetFind("two", matchCase: true);
-            Check("find with match case", view.FindStatusText == "No results", view.FindStatusText);
-            // Placing the caret doesn't clear the selection: the search would start from "Two".
-            editor.ClearSelection();
-            editor.SetCursorPosition(0, 0);
-            view.SetFind("^#+ ", regex: true);
-            Check("regex finds the first heading marker", editor.SelectedText == "# " && view.FindStatusText == "1 of 2", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
-            view.FindNext();
-            Check("find next goes to the second", editor.SelectedText == "## " && view.Caret.Line == 2 && view.FindStatusText == "2 of 2", $"'{Escape(editor.SelectedText)}' line {view.Caret.Line} {view.FindStatusText}");
-            view.FindNext();
-            Check("find next goes round to the top", editor.SelectedText == "# " && view.FindStatusText == "1 of 2, from the top", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
-            view.FindNext(backwards: true);
-            Check("find previous goes round to the end", editor.SelectedText == "## " && view.FindStatusText == "2 of 2, from the end", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
-            view.SetFind("(", regex: true);
-            Check("an invalid pattern says why", view.FindStatusText.StartsWith("Not a valid pattern", StringComparison.Ordinal), view.FindStatusText);
-            view.SetFind(" +$", regex: true);
-            view.ReplaceAll();
-            Check("replace all with a regex", editor.GetText() == "# One\r\ntext\r\n## Two\r\nlast" && view.FindStatusText == "Replaced 1 match", $"{Escape(editor.GetText())} {view.FindStatusText}");
-            editor.Undo();
-            Check("replace all undoes in one step", editor.GetText() == "# One\r\ntext  \r\n## Two\r\nlast", Escape(editor.GetText()));
-            editor.ClearSelection();
-            editor.SetCursorPosition(0, 0);
-            view.SetFind(@"^(#+) (\w+)", regex: true, replacement: "$2 $1");
-            view.ReplaceNext();
-            Check("replace with groups selects the next match", editor.GetText() == "One #\r\ntext  \r\n## Two\r\nlast" && editor.SelectedText == "## Two" && view.FindStatusText == "1 of 1",
-                $"{Escape(editor.GetText())} '{Escape(editor.SelectedText)}' {view.FindStatusText}");
-            view.SetFind(@"\n", regex: true, replacement: " ");
-            view.ReplaceAll();
-            Check("replace all joins lines", editor.GetText() == "One # text   ## Two last" && view.FindStatusText == "Replaced 3 matches", $"{Escape(editor.GetText())} {view.FindStatusText}");
-            view.SetFind(string.Empty);
-
-            // Highlighting: scrolled into a long code block, its opening fence is out of view.
-            // (A fresh tab: in the self-test, the tab used above isn't drawn, so it can't scroll.)
-            var codeView = window.NewDocument();
-            await Task.Delay(500);
-            var codeEditor = codeView.TextEditor;
-            var code = Enumerable.Range(0, 200).Select(i => $"**not bold** {i}");
-            codeEditor.LoadText(string.Join("\n", ["# Code", "```", .. code, "```", "after *it*"]));
-            codeEditor.LineEnding = LineEnding.LF;
-            foreach (var wrap in new[] { true, false })
-            {
-                codeEditor.WordWrap = wrap;
-                await Task.Delay(300);
-                codeEditor.ScrollLineToCenter(150);
-                await WaitUntil(() => codeEditor.GetLineFromPoint(new Windows.Foundation.Point(0, 0)) > 50, TimeSpan.FromSeconds(3));
-                var (top, kind) = VisibleFirstLineKind(codeEditor);
-                Check($"highlighting: code block scrolled past its fence (wrap {wrap})", top > 50 && kind == Core.Markdown.MarkdownTokenKind.Code, $"top {top}, {kind}");
-            }
-            codeEditor.SetLineText(1, "not a fence");
-            var (topAfter, kindAfter) = VisibleFirstLineKind(codeEditor);
-            Check("highlighting: removing the fence updates lines below", kindAfter == Core.Markdown.MarkdownTokenKind.Syntax, $"top {topAfter}, {kindAfter}");
-            await window.CloseDocumentAsync(codeView);
-
-            // 3. Outline and preview.
-            var markdownPath = Path.Combine(folder, "preview.md");
-            await File.WriteAllBytesAsync(Path.Combine(folder, "pixel.png"), Convert.FromBase64String(OnePixelPng));
-            await File.WriteAllTextAsync(markdownPath,
-                "# Preview test\n\n![pixel](pixel.png)\n\n<img src=\"missing.png\" onerror=\"document.title='script-ran'\">\n\n## Second\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[other](other.md)\n");
-            await File.WriteAllTextAsync(Path.Combine(folder, "other.md"), "# Other\n");
-            var previewDoc = (await window.OpenFileAsync(markdownPath))!;
-            App.Settings.ShowOutline = true;
-            App.Settings.ShowPreview = true;
-            window.ApplySettingsToAll();
-
-            var ready = await WaitUntil(() => previewDoc.Preview.IsReady, TimeSpan.FromSeconds(20));
-            Check("preview initializes WebView2", ready);
-            await Task.Delay(800);
-            Check("outline lists headings", previewDoc.Outline.Count == 2, string.Join(" | ", previewDoc.Outline.Select(o => $"{o.Level}:{o.Title}@{o.Line}")));
-            var rowNames = previewDoc.OutlineRowNames;
-            Check("outline rows name their heading level", rowNames.SequenceEqual((string[])["Preview test, heading level 1", "Second, heading level 2"]), string.Join(" | ", rowNames));
-            if (ready)
-            {
-                var hasContent = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("document.querySelectorAll('#content h1, #content table').length") == "2", TimeSpan.FromSeconds(5));
-                Check("preview renders heading and table", hasContent);
-                // F6 goes round the panes that are shown: editor, preview, outline, editor.
-                previewDoc.FocusEditor();
-                await WaitUntil(() => previewDoc.FocusedPane == "editor", TimeSpan.FromSeconds(2));
-                var visited = new List<string?>();
-                for (var i = 0; i < 3; i++)
-                {
-                    previewDoc.FocusNextPane(backwards: false);
-                    var expected = i switch { 0 => "preview", 1 => "outline", _ => "editor" };
-                    await WaitUntil(() => previewDoc.FocusedPane == expected, TimeSpan.FromSeconds(2));
-                    visited.Add(previewDoc.FocusedPane);
-                }
-                Check("F6 cycles editor, preview, outline", visited.SequenceEqual((string?[])["preview", "outline", "editor"]), string.Join(" > ", visited.Select(v => v ?? "none")));
-                previewDoc.FocusNextPane(backwards: true);
-                await WaitUntil(() => previewDoc.FocusedPane == "outline", TimeSpan.FromSeconds(2));
-                Check("Shift+F6 goes back", previewDoc.FocusedPane == "outline", previewDoc.FocusedPane ?? "none");
-
-                // Shortcuts while the preview has the focus: a real key press, through Windows' input
-                // queue, reaches the WebView2's browser process first. Ctrl+Tab runs once, not twice.
-                var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-                var foregroundBefore = NativeKeys.GetForegroundWindow();
-                window.Activate();
-                NativeKeys.BringToFront(hwnd);
-                previewDoc.Preview.FocusTarget?.Focus(FocusState.Keyboard);
-                var previewFocused = await WaitUntil(
-                    () => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot) is WebView2, TimeSpan.FromSeconds(3));
-                var foreground = NativeKeys.GetForegroundWindow() == hwnd;
-                if (previewFocused && foreground)
-                {
-                    var tabs = window.Documents.ToList();
-                    var from = tabs.IndexOf(previewDoc);
-                    var runBefore = window.ShortcutsRun;
-                    var sent = NativeKeys.Press(Windows.System.VirtualKey.Tab, Windows.System.VirtualKey.Control);
-                    var moved = await WaitUntil(() => !ReferenceEquals(window.ActiveDocument, previewDoc), TimeSpan.FromSeconds(3));
-                    await Task.Delay(300);
-                    var to = window.ActiveDocument is { } active ? tabs.IndexOf(active) : -1;
-                    Check("Ctrl+Tab works while the preview has the focus, once per press",
-                        sent && moved && to == (from + 1) % tabs.Count && window.ShortcutsRun == runBefore + 1,
-                        $"sent={sent} tab {from} -> {to} of {tabs.Count}, shortcuts run {window.ShortcutsRun - runBefore}");
-                    window.Select(previewDoc);
-                    await Task.Delay(300);
-                }
-                else if (previewFocused)
-                {
-                    // CI's desktop keeps another program in front, so keys from the keyboard go there.
-                    // F3 is posted to the preview's browser window instead, which takes it as typed.
-                    var children = NativeKeys.Descendants(hwnd);
-                    // The browser's window in the app's; the key goes to whichever of the browser's
-                    // windows has its thread's focus, as a typed key would.
-                    var browser = children.FirstOrDefault(c => c.Class.StartsWith("Chrome_", StringComparison.Ordinal)).Window;
-                    var target = browser == 0 ? 0 : NativeKeys.FocusOnThreadOf(browser) is var focus and not 0 ? focus : browser;
-                    var runBefore = window.ShortcutsRun;
-                    var posted = target != 0 && NativeKeys.PostPress(target, Windows.System.VirtualKey.F3);
-                    await WaitUntil(() => window.ShortcutsRun > runBefore, TimeSpan.FromSeconds(3));
-                    await Task.Delay(300);
-                    Check("F3 works while the preview has the focus, once per press",
-                        posted && window.ShortcutsRun == runBefore + 1,
-                        $"posted={posted} to {(target == 0 ? "nothing" : NativeKeys.ClassOf(target))}, shortcuts run {window.ShortcutsRun - runBefore}; windows: {string.Join(", ", children.Select(c => c.Class).Distinct())}");
+                    editor.SetCursorPosition(0, 0);
+                    view.AnnounceSelection();
+                    editor.SetCursorPosition(0, 4);
+                    view.AnnounceSelection();
+                    Check("moving the caret announces the word", view.LastAnnouncement?.Contains("Title") == true, view.LastAnnouncement ?? "nothing");
+                    editor.SetSelection(3, 5);
+                    view.AnnounceSelection();
+                    Check("selecting announces the selection", view.LastAnnouncement == "Title, selected", view.LastAnnouncement ?? "nothing");
                 }
                 else
                 {
-                    Check("preview takes the keyboard focus", false,
-                        $"foreground={foreground} (window {hwnd:X}, foreground was {foregroundBefore:X}, is {NativeKeys.GetForegroundWindow():X}) focus is {Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot)?.GetType().Name ?? "nothing"}");
+                    Check("editor takes the focus for announcements", false, view.InputBox?.FocusState.ToString() ?? "no input box");
                 }
-
-                // The page says what language it is in: here, the one Windows displays.
-                // ExecuteScriptAsync returns JSON: a quoted string (a valid tag needs no escaping).
-                var expectedLang = $"\"{Core.Markdown.DocumentLanguage.Default}\"";
-                var lang = await previewDoc.Preview.EvaluateAsync("document.documentElement.lang");
-                Check("preview page has the display language", lang == expectedLang, $"{lang}, expected {expectedLang}");
-                var exported = await previewDoc.BuildExportHtmlAsync();
-                var exportLang = Core.Markdown.DocumentLanguage.Default is { } shown ? $"<html lang=\"{shown}\">" : "<html>";
-                Check("exported page has the display language", exported.Contains(exportLang), exported[..Math.Min(80, exported.Length)].Replace("\n", " "));
-                var imageLoaded = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
-                Check("preview loads relative image", imageLoaded, await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return i ? i.src + ' complete=' + i.complete + ' w=' + i.naturalWidth + ' base=' + document.baseURI : 'no image';})()"));
-                var title = await previewDoc.Preview.EvaluateAsync("document.title");
-                Check("preview blocks inline scripts", title != "\"script-ran\"", title);
-
-                // Turning off web images switches to a page whose policy allows only local images.
-                const string PolicyScript = "document.querySelector('meta[http-equiv]').content";
-                App.Settings.LoadRemoteImages = false;
-                window.ApplySettingsToAll();
-                var localOnly = await WaitUntilAsync(async () => !(await previewDoc.Preview.EvaluateAsync(PolicyScript)).Contains(" https:;"), TimeSpan.FromSeconds(5));
-                var stillLoads = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
-                Check("web images can be turned off; local images still load", localOnly && stillLoads, await previewDoc.Preview.EvaluateAsync(PolicyScript));
-                App.Settings.LoadRemoteImages = true;
-                window.ApplySettingsToAll();
-                var remoteAgain = await WaitUntilAsync(async () => (await previewDoc.Preview.EvaluateAsync(PolicyScript)).Contains(" https:;"), TimeSpan.FromSeconds(5));
-                Check("web images can be turned back on", remoteAgain, await previewDoc.Preview.EvaluateAsync(PolicyScript));
-
-                // Switching the setting loaded a new page, which shows the document again a moment later:
-                // wait for the link before clicking it.
-                const string LinkScript = "document.querySelector('a[href=\"other.md\"]')";
-                var linkShown = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync($"!!{LinkScript}") == "true", TimeSpan.FromSeconds(5));
-                await previewDoc.Preview.EvaluateAsync($"{LinkScript}.click()");
-                var opened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
-                Check("relative .md link opens in a new tab", opened, linkShown ? "clicked" : "the link never appeared");
-                if (opened)
+                var unkeyed = new List<string>();
+                foreach (var top in window.Menu.Items)
                 {
-                    var other = window.Documents.First(d => d.DisplayName == "other.md");
-                    var closed = await window.CloseDocumentAsync(other);
-                    await Task.Delay(300);
-                    Check("closing a tab releases it", closed && !window.Documents.Contains(other));
+                    if (string.IsNullOrEmpty(top.AccessKey)) unkeyed.Add(top.Title);
+                    foreach (var item in top.Items.OfType<MenuFlyoutItemBase>().Where(i => i is not MenuFlyoutSeparator))
+                    {
+                        if (string.IsNullOrEmpty(item.AccessKey)) unkeyed.Add($"{top.Title} > {(item as MenuFlyoutItem)?.Text ?? (item as MenuFlyoutSubItem)?.Text}");
+                    }
                 }
-            }
+                Check("every menu item has an access key", unkeyed.Count == 0, string.Join(", ", unkeyed));
 
-            // Ctrl+click on links in the editor (the click itself places the caret; this starts from there).
-            var linkLine = Enumerable.Range(0, previewDoc.TextEditor.NumberOfLines).First(i => previewDoc.TextEditor.GetLineText(i).StartsWith("[other]"));
-            Check("editor finds the link under the caret", previewDoc.OpenLinkAt(new TextPos(linkLine, 3)) == "other.md");
-            var linkOpened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
-            Check("editor link to a .md file opens it in a tab", linkOpened);
-            if (linkOpened) await window.CloseDocumentAsync(window.Documents.First(d => d.DisplayName == "other.md"));
-            // A Ctrl+click happens in an editor on screen: wait for the new tab to be shown first.
-            var jumpView = window.NewDocument();
-            await WaitUntil(() => jumpView.IsLoaded, TimeSpan.FromSeconds(5));
-            jumpView.TextEditor.LoadText("# Top\n\n[down](#second-part)\n\n## Second part\n");
-            // An edit (LoadText alone raises no change) makes the text newer than any analysis, so the
-            // outline is built on a worker thread first. The link is now on line 3, the heading on line 5.
-            jumpView.TextEditor.AddLine(0, "intro");
-            // The editor leaves the caret at the end of the text, which is the heading's line: start at the top.
-            jumpView.TextEditor.SetCursorPosition(0, 0);
-            jumpView.OpenLinkAt(new TextPos(3, 2));
-            Check("editor #heading link moves to the heading", await WaitUntil(() => jumpView.Caret.Line == 5, TimeSpan.FromSeconds(5)), jumpView.Caret.ToString());
-            // That outline is kept, so the next jump needs no new one and moves right away.
-            jumpView.TextEditor.SetCursorPosition(0, 0);
-            jumpView.OpenLinkAt(new TextPos(3, 2));
-            Check("editor #heading link reuses the outline it built", jumpView.Caret.Line == 5, jumpView.Caret.ToString());
-            await window.CloseDocumentAsync(jumpView);
-
-            // Closed right away, before the tab is shown: this used to crash the app.
-            var unshown = window.NewDocument();
-            unshown.TextEditor.LoadText("# Closed at once\n");
-            await window.CloseDocumentAsync(unshown);
-            await Task.Delay(500);
-            Check("tab closed right after opening is released", !window.Documents.Contains(unshown) && !window.Documents.Contains(jumpView));
-
-            // 3b. A document from someone else can't make the preview reach other computers or open
-            // the browser by itself. (localhost stands in for a remote host.)
-            var hostilePath = Path.Combine(folder, "hostile.md");
-            await File.WriteAllTextAsync(hostilePath,
-                "# Hostile\n\n![unc](https://doc.markdowny/UNC/localhost/markdowny-selftest-share/a.png)\n\n" +
-                "![relative unc](" + string.Concat(Enumerable.Repeat("../", 16)) + "UNC/localhost/markdowny-selftest-share/b.png)\n\n" +
-                "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid/\">\n\n" +
-                "[share link](" + string.Concat(Enumerable.Repeat("../", 16)) + "UNC/localhost/markdowny-selftest-share/c.md)\n\n" +
-                "[editor share link](\\\\localhost\\markdowny-selftest-share\\d.md)\n");
-            var launchesBefore = ExternalLinks.RequestCount;
-            var probes = new System.Collections.Concurrent.ConcurrentQueue<string>();
-            PreviewHost.ProbedPaths = probes;
-            var hostile = (await window.OpenFileAsync(hostilePath))!;
-            if (await WaitUntil(() => hostile.Preview.IsReady, TimeSpan.FromSeconds(20)))
+                // Find and replace through the find bar, on CRLF lines.
+                editor.LoadText("# One\r\ntext  \r\n## Two\r\nlast");
+                editor.LineEnding = LineEnding.CRLF;
+                editor.SetCursorPosition(0, 0);
+                view.ShowFind(replace: true);
+                view.SetFind("two");
+                Check("find plain text, any case", editor.SelectedText == "Two" && view.FindStatusText == "1 of 1", $"'{editor.SelectedText}' {view.FindStatusText}");
+                view.SetFind("two", matchCase: true);
+                Check("find with match case", view.FindStatusText == "No results", view.FindStatusText);
+                // Placing the caret doesn't clear the selection: the search would start from "Two".
+                editor.ClearSelection();
+                editor.SetCursorPosition(0, 0);
+                view.SetFind("^#+ ", regex: true);
+                Check("regex finds the first heading marker", editor.SelectedText == "# " && view.FindStatusText == "1 of 2", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
+                view.FindNext();
+                Check("find next goes to the second", editor.SelectedText == "## " && view.Caret.Line == 2 && view.FindStatusText == "2 of 2", $"'{Escape(editor.SelectedText)}' line {view.Caret.Line} {view.FindStatusText}");
+                view.FindNext();
+                Check("find next goes round to the top", editor.SelectedText == "# " && view.FindStatusText == "1 of 2, from the top", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
+                view.FindNext(backwards: true);
+                Check("find previous goes round to the end", editor.SelectedText == "## " && view.FindStatusText == "2 of 2, from the end", $"'{Escape(editor.SelectedText)}' {view.FindStatusText}");
+                view.SetFind("(", regex: true);
+                Check("an invalid pattern says why", view.FindStatusText.StartsWith("Not a valid pattern", StringComparison.Ordinal), view.FindStatusText);
+                view.SetFind(" +$", regex: true);
+                view.ReplaceAll();
+                Check("replace all with a regex", editor.GetText() == "# One\r\ntext\r\n## Two\r\nlast" && view.FindStatusText == "Replaced 1 match", $"{Escape(editor.GetText())} {view.FindStatusText}");
+                editor.Undo();
+                Check("replace all undoes in one step", editor.GetText() == "# One\r\ntext  \r\n## Two\r\nlast", Escape(editor.GetText()));
+                editor.ClearSelection();
+                editor.SetCursorPosition(0, 0);
+                view.SetFind(@"^(#+) (\w+)", regex: true, replacement: "$2 $1");
+                view.ReplaceNext();
+                Check("replace with groups selects the next match", editor.GetText() == "One #\r\ntext  \r\n## Two\r\nlast" && editor.SelectedText == "## Two" && view.FindStatusText == "1 of 1",
+                    $"{Escape(editor.GetText())} '{Escape(editor.SelectedText)}' {view.FindStatusText}");
+                view.SetFind(@"\n", regex: true, replacement: " ");
+                view.ReplaceAll();
+                Check("replace all joins lines", editor.GetText() == "One # text   ## Two last" && view.FindStatusText == "Replaced 3 matches", $"{Escape(editor.GetText())} {view.FindStatusText}");
+                view.SetFind(string.Empty);
+            }),
+            ("highlighting", async () =>
             {
-                await WaitUntilAsync(async () => await hostile.Preview.EvaluateAsync("document.querySelectorAll('#content h1').length") == "1", TimeSpan.FromSeconds(5));
-                await Task.Delay(1500);
-                var uncProbes = probes.Where(p => p.StartsWith(@"\\", StringComparison.Ordinal)).ToList();
-                Check("preview doesn't look up UNC paths a document names", uncProbes.Count == 0, string.Join(" | ", uncProbes));
-                Check("meta refresh in a document opens nothing", ExternalLinks.RequestCount == launchesBefore, $"{ExternalLinks.RequestCount - launchesBefore} launch requests");
-                var metas = await hostile.Preview.EvaluateAsync("document.querySelectorAll('#content meta').length");
-                Check("meta elements are removed from previewed content", metas == "0", metas);
-
-                // Clicking a link to another computer isn't followed, and says so (the message is suppressed here).
-                var blocked = new List<string>();
-                hostile.BlockedLinkClicked += (_, p) => blocked.Add(p);
-                var tabsBefore = window.Documents.Count();
-                await hostile.Preview.EvaluateAsync("document.querySelector('a').click()");
-                var shareLine = Enumerable.Range(0, hostile.TextEditor.NumberOfLines).First(i => hostile.TextEditor.GetLineText(i).StartsWith("[editor share link]"));
-                hostile.OpenLinkAt(new TextPos(shareLine, 3));
-                await WaitUntil(() => blocked.Count >= 2, TimeSpan.FromSeconds(5));
-                var shareProbes = probes.Where(p => p.StartsWith(@"\\", StringComparison.Ordinal)).ToList();
-                Check("links to another computer aren't followed, in the preview or the editor",
-                    blocked.Count == 2 && blocked.All(p => p.StartsWith(@"\\localhost\", StringComparison.OrdinalIgnoreCase)) && window.Documents.Count() == tabsBefore && shareProbes.Count == 0,
-                    string.Join(" | ", blocked));
-            }
-            else
+                // Highlighting: scrolled into a long code block, its opening fence is out of view.
+                // (A fresh tab: in the self-test, the tab used above isn't drawn, so it can't scroll.)
+                var codeView = window.NewDocument();
+                await WaitUntil(() => codeView.IsLoaded && codeView.TextEditor.ActualHeight > 0, TimeSpan.FromSeconds(5));
+                var codeEditor = codeView.TextEditor;
+                var code = Enumerable.Range(0, 200).Select(i => $"**not bold** {i}");
+                codeEditor.LoadText(string.Join("\n", ["# Code", "```", .. code, "```", "after *it*"]));
+                codeEditor.LineEnding = LineEnding.LF;
+                foreach (var wrap in new[] { true, false })
+                {
+                    codeEditor.WordWrap = wrap;
+                    // Scrolled again until it sticks: a scroll before the new wrapping is laid out is undone.
+                    await WaitUntil(() =>
+                    {
+                        codeEditor.ScrollLineToCenter(150);
+                        return codeEditor.GetLineFromPoint(new Windows.Foundation.Point(0, 0)) > 50;
+                    }, TimeSpan.FromSeconds(5));
+                    var (top, kind) = VisibleFirstLineKind(codeEditor);
+                    Check($"highlighting: code block scrolled past its fence (wrap {wrap})", top > 50 && kind == Core.Markdown.MarkdownTokenKind.Code, $"top {top}, {kind}");
+                }
+                codeEditor.SetLineText(1, "not a fence");
+                var (topAfter, kindAfter) = VisibleFirstLineKind(codeEditor);
+                Check("highlighting: removing the fence updates lines below", kindAfter == Core.Markdown.MarkdownTokenKind.Syntax, $"top {topAfter}, {kindAfter}");
+                await window.CloseDocumentAsync(codeView);
+            }),
+            ("outline and preview", async () =>
             {
-                Check("hostile document preview initializes", false);
-            }
-            PreviewHost.ProbedPaths = null;
-            await window.CloseDocumentAsync(hostile);
+                // 3. Outline and preview.
+                await File.WriteAllBytesAsync(Path.Combine(folder, "pixel.png"), Convert.FromBase64String(OnePixelPng));
+                await File.WriteAllTextAsync(markdownPath,
+                    "# Preview test\n\n![pixel](pixel.png)\n\n<img src=\"missing.png\" onerror=\"document.title='script-ran'\">\n\n## Second\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[other](other.md)\n");
+                await File.WriteAllTextAsync(Path.Combine(folder, "other.md"), "# Other\n");
+                previewDoc = (await window.OpenFileAsync(markdownPath))!;
+                App.Settings.ShowOutline = true;
+                App.Settings.ShowPreview = true;
+                window.ApplySettingsToAll();
 
-            // 4. Dirty tracking and settings persistence.
-            previewDoc.TextEditor.AddLine(0, "changed");
-            await Task.Delay(600);
-            Check("edit marks document dirty", previewDoc.IsDirty);
-            previewDoc.TextEditor.Undo();
-            var clean = await WaitUntil(() => !previewDoc.IsDirty, TimeSpan.FromSeconds(3));
-            Check("undo back to saved text clears dirty", clean, Escape(previewDoc.GetText()[..Math.Min(40, previewDoc.GetText().Length)]));
-            // A file changed on disk reloads, even in a tab that isn't selected.
-            window.ActiveDocument?.FocusEditor();
-            Check("first document is in a background tab", !ReferenceEquals(window.ActiveDocument, doc));
-            await File.WriteAllTextAsync(crlfPath, "# Changed on disk\r\n");
-            var reloaded = await WaitUntil(() => doc.GetText().Contains("Changed on disk"), TimeSpan.FromSeconds(5));
-            Check("background tab reloads file changed on disk", reloaded, Escape(doc.GetText()));
+                var ready = await WaitUntil(() => previewDoc.Preview.IsReady, TimeSpan.FromSeconds(20));
+                Check("preview initializes WebView2", ready);
+                await WaitUntil(() => previewDoc.Outline.Count == 2 && previewDoc.OutlineRowNames.Count == 2, TimeSpan.FromSeconds(5));
+                Check("outline lists headings", previewDoc.Outline.Count == 2, string.Join(" | ", previewDoc.Outline.Select(o => $"{o.Level}:{o.Title}@{o.Line}")));
+                var rowNames = previewDoc.OutlineRowNames;
+                Check("outline rows name their heading level", rowNames.SequenceEqual((string[])["Preview test, heading level 1", "Second, heading level 2"]), string.Join(" | ", rowNames));
+                if (ready)
+                {
+                    var hasContent = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("document.querySelectorAll('#content h1, #content table').length") == "2", TimeSpan.FromSeconds(5));
+                    Check("preview renders heading and table", hasContent);
+                    // F6 goes round the panes that are shown: editor, preview, outline, editor.
+                    previewDoc.FocusEditor();
+                    await WaitUntil(() => previewDoc.FocusedPane == "editor", TimeSpan.FromSeconds(2));
+                    var visited = new List<string?>();
+                    for (var i = 0; i < 3; i++)
+                    {
+                        previewDoc.FocusNextPane(backwards: false);
+                        var expected = i switch { 0 => "preview", 1 => "outline", _ => "editor" };
+                        await WaitUntil(() => previewDoc.FocusedPane == expected, TimeSpan.FromSeconds(2));
+                        visited.Add(previewDoc.FocusedPane);
+                    }
+                    Check("F6 cycles editor, preview, outline", visited.SequenceEqual((string?[])["preview", "outline", "editor"]), string.Join(" > ", visited.Select(v => v ?? "none")));
+                    previewDoc.FocusNextPane(backwards: true);
+                    await WaitUntil(() => previewDoc.FocusedPane == "outline", TimeSpan.FromSeconds(2));
+                    Check("Shift+F6 goes back", previewDoc.FocusedPane == "outline", previewDoc.FocusedPane ?? "none");
 
-            App.SaveSettings();
-            Check("recent files recorded", App.Settings.RecentFiles.Contains(markdownPath, StringComparer.OrdinalIgnoreCase));
+                    // Shortcuts while the preview has the focus: a real key press, through Windows' input
+                    // queue, reaches the WebView2's browser process first. Ctrl+Tab runs once, not twice.
+                    var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+                    var foregroundBefore = NativeKeys.GetForegroundWindow();
+                    window.Activate();
+                    NativeKeys.BringToFront(hwnd);
+                    previewDoc.Preview.FocusTarget?.Focus(FocusState.Keyboard);
+                    var previewFocused = await WaitUntil(
+                        () => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot) is WebView2, TimeSpan.FromSeconds(3));
+                    var foreground = NativeKeys.GetForegroundWindow() == hwnd;
+                    if (previewFocused && foreground)
+                    {
+                        var tabs = window.Documents.ToList();
+                        var from = tabs.IndexOf(previewDoc);
+                        var runBefore = window.ShortcutsRun;
+                        var sent = NativeKeys.Press(Windows.System.VirtualKey.Tab, Windows.System.VirtualKey.Control);
+                        var moved = await WaitUntil(() => !ReferenceEquals(window.ActiveDocument, previewDoc), TimeSpan.FromSeconds(3));
+                        await QuietPeriod(TimeSpan.FromMilliseconds(300)); // A second run would come right after.
+                        var to = window.ActiveDocument is { } active ? tabs.IndexOf(active) : -1;
+                        Check("Ctrl+Tab works while the preview has the focus, once per press",
+                            sent && moved && to == (from + 1) % tabs.Count && window.ShortcutsRun == runBefore + 1,
+                            $"sent={sent} tab {from} -> {to} of {tabs.Count}, shortcuts run {window.ShortcutsRun - runBefore}");
+                        window.Select(previewDoc);
+                        await WaitUntil(() => ReferenceEquals(window.ActiveDocument, previewDoc), TimeSpan.FromSeconds(3));
+                    }
+                    else if (previewFocused)
+                    {
+                        // CI's desktop keeps another program in front, so keys from the keyboard go there.
+                        // F3 is posted to the preview's browser window instead, which takes it as typed.
+                        var children = NativeKeys.Descendants(hwnd);
+                        // The browser's window in the app's; the key goes to whichever of the browser's
+                        // windows has its thread's focus, as a typed key would.
+                        var browser = children.FirstOrDefault(c => c.Class.StartsWith("Chrome_", StringComparison.Ordinal)).Window;
+                        var target = browser == 0 ? 0 : NativeKeys.FocusOnThreadOf(browser) is var focus and not 0 ? focus : browser;
+                        var runBefore = window.ShortcutsRun;
+                        var posted = target != 0 && NativeKeys.PostPress(target, Windows.System.VirtualKey.F3);
+                        await WaitUntil(() => window.ShortcutsRun > runBefore, TimeSpan.FromSeconds(3));
+                        await QuietPeriod(TimeSpan.FromMilliseconds(300)); // A second run would come right after.
+                        Check("F3 works while the preview has the focus, once per press",
+                            posted && window.ShortcutsRun == runBefore + 1,
+                            $"posted={posted} to {(target == 0 ? "nothing" : NativeKeys.ClassOf(target))}, shortcuts run {window.ShortcutsRun - runBefore}; windows: {string.Join(", ", children.Select(c => c.Class).Distinct())}");
+                    }
+                    else
+                    {
+                        Check("preview takes the keyboard focus", false,
+                            $"foreground={foreground} (window {hwnd:X}, foreground was {foregroundBefore:X}, is {NativeKeys.GetForegroundWindow():X}) focus is {Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(previewDoc.XamlRoot)?.GetType().Name ?? "nothing"}");
+                    }
 
-            // Saving a file another program holds open fails without damaging it or leaving a temporary file.
-            var lockedPath = Path.Combine(folder, "locked.md");
-            await File.WriteAllTextAsync(lockedPath, "# Locked\n");
-            var lockedDoc = (await window.OpenFileAsync(lockedPath))!;
-            lockedDoc.TextEditor.AddLine(0, "edit");
-            await Task.Delay(100);
-            bool lockedSaved;
-            using (new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                    // The page says what language it is in: here, the one Windows displays.
+                    // ExecuteScriptAsync returns JSON: a quoted string (a valid tag needs no escaping).
+                    var expectedLang = $"\"{Core.Markdown.DocumentLanguage.Default}\"";
+                    var lang = await previewDoc.Preview.EvaluateAsync("document.documentElement.lang");
+                    Check("preview page has the display language", lang == expectedLang, $"{lang}, expected {expectedLang}");
+                    var exported = await previewDoc.BuildExportHtmlAsync();
+                    var exportLang = Core.Markdown.DocumentLanguage.Default is { } shown ? $"<html lang=\"{shown}\">" : "<html>";
+                    Check("exported page has the display language", exported.Contains(exportLang), exported[..Math.Min(80, exported.Length)].Replace("\n", " "));
+                    var imageLoaded = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
+                    Check("preview loads relative image", imageLoaded, await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return i ? i.src + ' complete=' + i.complete + ' w=' + i.naturalWidth + ' base=' + document.baseURI : 'no image';})()"));
+                    var title = await previewDoc.Preview.EvaluateAsync("document.title");
+                    Check("preview blocks inline scripts", title != "\"script-ran\"", title);
+
+                    // Turning off web images switches to a page whose policy allows only local images.
+                    const string PolicyScript = "document.querySelector('meta[http-equiv]').content";
+                    App.Settings.LoadRemoteImages = false;
+                    window.ApplySettingsToAll();
+                    var localOnly = await WaitUntilAsync(async () => !(await previewDoc.Preview.EvaluateAsync(PolicyScript)).Contains(" https:;"), TimeSpan.FromSeconds(5));
+                    var stillLoads = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync("(function(){var i=document.images[0];return !!(i && i.complete && i.naturalWidth > 0);})()") == "true", TimeSpan.FromSeconds(5));
+                    Check("web images can be turned off; local images still load", localOnly && stillLoads, await previewDoc.Preview.EvaluateAsync(PolicyScript));
+                    App.Settings.LoadRemoteImages = true;
+                    window.ApplySettingsToAll();
+                    var remoteAgain = await WaitUntilAsync(async () => (await previewDoc.Preview.EvaluateAsync(PolicyScript)).Contains(" https:;"), TimeSpan.FromSeconds(5));
+                    Check("web images can be turned back on", remoteAgain, await previewDoc.Preview.EvaluateAsync(PolicyScript));
+
+                    // Switching the setting loaded a new page, which shows the document again a moment later:
+                    // wait for the link before clicking it.
+                    const string LinkScript = "document.querySelector('a[href=\"other.md\"]')";
+                    var linkShown = await WaitUntilAsync(async () => await previewDoc.Preview.EvaluateAsync($"!!{LinkScript}") == "true", TimeSpan.FromSeconds(5));
+                    await previewDoc.Preview.EvaluateAsync($"{LinkScript}.click()");
+                    var opened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
+                    Check("relative .md link opens in a new tab", opened, linkShown ? "clicked" : "the link never appeared");
+                    if (opened)
+                    {
+                        var other = window.Documents.First(d => d.DisplayName == "other.md");
+                        var closed = await window.CloseDocumentAsync(other);
+                        await WaitUntil(() => !window.Documents.Contains(other), TimeSpan.FromSeconds(3));
+                        Check("closing a tab releases it", closed && !window.Documents.Contains(other));
+                    }
+                }
+            }),
+            ("links in the editor", async () =>
             {
-                lockedSaved = await window.SaveAsync(lockedDoc);
-            }
-            await Task.Delay(1200);
-            var lockedText = await File.ReadAllTextAsync(lockedPath);
-            Check("save to a locked file fails and leaves it as it was", !lockedSaved && lockedText == "# Locked\n" && lockedDoc.IsDirty, Escape(lockedText));
-            var leftovers = Directory.GetFiles(folder, "~*");
-            Check("failed save leaves no temporary file or changed-on-disk bar", leftovers.Length == 0 && !lockedDoc.HasDiskConflict,
-                string.Join(" ", leftovers.Select(Path.GetFileName)) + $" bar={lockedDoc.HasDiskConflict}");
-            await window.CloseDocumentAsync(lockedDoc);
+                if (previewDoc is null)
+                {
+                    Skip("links in the editor", "the preview part opened no document");
+                    return;
+                }
+                // Ctrl+click on links in the editor (the click itself places the caret; this starts from there).
+                var linkLine = Enumerable.Range(0, previewDoc.TextEditor.NumberOfLines).First(i => previewDoc.TextEditor.GetLineText(i).StartsWith("[other]"));
+                Check("editor finds the link under the caret", previewDoc.OpenLinkAt(new TextPos(linkLine, 3)) == "other.md");
+                var linkOpened = await WaitUntil(() => window.Documents.Any(d => d.DisplayName == "other.md"), TimeSpan.FromSeconds(5));
+                Check("editor link to a .md file opens it in a tab", linkOpened);
+                if (linkOpened) await window.CloseDocumentAsync(window.Documents.First(d => d.DisplayName == "other.md"));
+                // A Ctrl+click happens in an editor on screen: wait for the new tab to be shown first.
+                var jumpView = window.NewDocument();
+                await WaitUntil(() => jumpView.IsLoaded, TimeSpan.FromSeconds(5));
+                jumpView.TextEditor.LoadText("# Top\n\n[down](#second-part)\n\n## Second part\n");
+                // An edit (LoadText alone raises no change) makes the text newer than any analysis, so the
+                // outline is built on a worker thread first. The link is now on line 3, the heading on line 5.
+                jumpView.TextEditor.AddLine(0, "intro");
+                // The editor leaves the caret at the end of the text, which is the heading's line: start at the top.
+                jumpView.TextEditor.SetCursorPosition(0, 0);
+                jumpView.OpenLinkAt(new TextPos(3, 2));
+                Check("editor #heading link moves to the heading", await WaitUntil(() => jumpView.Caret.Line == 5, TimeSpan.FromSeconds(5)), jumpView.Caret.ToString());
+                // That outline is kept, so the next jump needs no new one and moves right away.
+                jumpView.TextEditor.SetCursorPosition(0, 0);
+                jumpView.OpenLinkAt(new TextPos(3, 2));
+                Check("editor #heading link reuses the outline it built", jumpView.Caret.Line == 5, jumpView.Caret.ToString());
+                await window.CloseDocumentAsync(jumpView);
 
-            // Two saves at once (a manual save during an auto-save) run one after the other.
-            var overlapPath = Path.Combine(folder, "overlap.md");
-            await File.WriteAllTextAsync(overlapPath, "# Overlap\n");
-            var overlapDoc = (await window.OpenFileAsync(overlapPath))!;
-            overlapDoc.TextEditor.AddLine(0, "both");
-            await Task.Delay(100);
-            var bothSaved = await Task.WhenAll(window.SaveAsync(overlapDoc), window.SaveAsync(overlapDoc));
-            await Task.Delay(1200);
-            var overlapText = await File.ReadAllTextAsync(overlapPath);
-            Check("two saves at once both succeed without a changed-on-disk bar",
-                bothSaved.All(ok => ok) && overlapText == "both\n# Overlap\n" && !overlapDoc.IsDirty && !overlapDoc.HasDiskConflict && Directory.GetFiles(folder, "~*").Length == 0,
-                $"{Escape(overlapText)} dirty={overlapDoc.IsDirty} bar={overlapDoc.HasDiskConflict}");
-            await window.CloseDocumentAsync(overlapDoc);
-
-            // Auto-save writes after a pause in typing, but never over changes another program made.
-            var autoPath = Path.Combine(folder, "auto.md");
-            await File.WriteAllTextAsync(autoPath, "# Auto\n");
-            App.Settings.AutoSave = true;
-            try
+                // Closed right away, before the tab is shown: this used to crash the app.
+                var unshown = window.NewDocument();
+                unshown.TextEditor.LoadText("# Closed at once\n");
+                await window.CloseDocumentAsync(unshown);
+                await WaitUntil(() => !window.Documents.Contains(unshown) && !window.Documents.Contains(jumpView), TimeSpan.FromSeconds(3));
+                Check("tab closed right after opening is released", !window.Documents.Contains(unshown) && !window.Documents.Contains(jumpView));
+            }),
+            ("a hostile document", async () =>
             {
-                var autoDoc = (await window.OpenFileAsync(autoPath))!;
-                autoDoc.TextEditor.AddLine(0, "typed");
-                var autoSaved = await WaitUntil(() => !autoDoc.IsDirty, TimeSpan.FromSeconds(6));
-                var autoText = await File.ReadAllTextAsync(autoPath);
-                Check("auto-save saves after a pause", autoSaved && autoText.StartsWith("typed"), Escape(autoText));
+                // 3b. A document from someone else can't make the preview reach other computers or open
+                // the browser by itself. (localhost stands in for a remote host.)
+                var hostilePath = Path.Combine(folder, "hostile.md");
+                await File.WriteAllTextAsync(hostilePath,
+                    "# Hostile\n\n![unc](https://doc.markdowny/UNC/localhost/markdowny-selftest-share/a.png)\n\n" +
+                    "![relative unc](" + string.Concat(Enumerable.Repeat("../", 16)) + "UNC/localhost/markdowny-selftest-share/b.png)\n\n" +
+                    "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid/\">\n\n" +
+                    "[share link](" + string.Concat(Enumerable.Repeat("../", 16)) + "UNC/localhost/markdowny-selftest-share/c.md)\n\n" +
+                    "[editor share link](\\\\localhost\\markdowny-selftest-share\\d.md)\n");
+                var launchesBefore = ExternalLinks.RequestCount;
+                var probes = new System.Collections.Concurrent.ConcurrentQueue<string>();
+                PreviewHost.ProbedPaths = probes;
+                var hostile = (await window.OpenFileAsync(hostilePath))!;
+                if (await WaitUntil(() => hostile.Preview.IsReady, TimeSpan.FromSeconds(20)))
+                {
+                    await WaitUntilAsync(async () => await hostile.Preview.EvaluateAsync("document.querySelectorAll('#content h1').length") == "1", TimeSpan.FromSeconds(5));
+                    // Every image has been asked for (and failed) once its load is over.
+                    await WaitUntilAsync(async () => await hostile.Preview.EvaluateAsync("Array.prototype.every.call(document.images, function (i) { return i.complete; })") == "true", TimeSpan.FromSeconds(5));
+                    await QuietPeriod(TimeSpan.FromSeconds(1)); // For the meta refresh, which would act at once.
+                    var uncProbes = probes.Where(p => p.StartsWith(@"\\", StringComparison.Ordinal)).ToList();
+                    Check("preview doesn't look up UNC paths a document names", uncProbes.Count == 0, string.Join(" | ", uncProbes));
+                    Check("meta refresh in a document opens nothing", ExternalLinks.RequestCount == launchesBefore, $"{ExternalLinks.RequestCount - launchesBefore} launch requests");
+                    var metas = await hostile.Preview.EvaluateAsync("document.querySelectorAll('#content meta').length");
+                    Check("meta elements are removed from previewed content", metas == "0", metas);
 
-                autoDoc.TextEditor.AddLine(0, "mine");
-                await File.WriteAllTextAsync(autoPath, "# Theirs\n");
-                var barShown = await WaitUntil(() => autoDoc.HasDiskConflict, TimeSpan.FromSeconds(3));
-                await Task.Delay(3000); // Past the auto-save pause.
-                autoText = await File.ReadAllTextAsync(autoPath);
-                Check("auto-save doesn't overwrite a file changed on disk", barShown && autoText == "# Theirs\n" && autoDoc.IsDirty,
-                    $"{Escape(autoText)} dirty={autoDoc.IsDirty} bar={barShown}");
-
-                // Closing the bar keeps the user's version: auto-save goes on, and the bar stays closed.
-                await autoDoc.KeepMyVersionAsync();
-                autoDoc.TextEditor.AddLine(0, "kept");
-                var keptSaved = await WaitUntil(() => !autoDoc.IsDirty, TimeSpan.FromSeconds(6));
-                await Task.Delay(1000);
-                autoText = await File.ReadAllTextAsync(autoPath);
-                Check("after keeping my version, auto-save writes it", keptSaved && autoText.StartsWith("kept\nmine\n") && !autoDoc.HasDiskConflict,
-                    $"{Escape(autoText)} bar={autoDoc.HasDiskConflict}");
-
-                // Auto-save checks the disk itself, in case it comes before the watcher reacts.
-                autoDoc.TextEditor.AddLine(0, "again");
-                await File.WriteAllTextAsync(autoPath, "# Theirs again\n");
-                Check("auto-save sees a change on disk before writing", !await autoDoc.DiskMatchesSavedAsync());
-                await Task.Delay(3000);
-                autoText = await File.ReadAllTextAsync(autoPath);
-                Check("and leaves that change alone", autoText == "# Theirs again\n", Escape(autoText));
-                await window.CloseDocumentAsync(autoDoc);
-            }
-            finally
+                    // Clicking a link to another computer isn't followed, and says so (the message is suppressed here).
+                    var blocked = new List<string>();
+                    hostile.BlockedLinkClicked += (_, p) => blocked.Add(p);
+                    var tabsBefore = window.Documents.Count();
+                    await hostile.Preview.EvaluateAsync("document.querySelector('a').click()");
+                    var shareLine = Enumerable.Range(0, hostile.TextEditor.NumberOfLines).First(i => hostile.TextEditor.GetLineText(i).StartsWith("[editor share link]"));
+                    hostile.OpenLinkAt(new TextPos(shareLine, 3));
+                    await WaitUntil(() => blocked.Count >= 2, TimeSpan.FromSeconds(5));
+                    var shareProbes = probes.Where(p => p.StartsWith(@"\\", StringComparison.Ordinal)).ToList();
+                    Check("links to another computer aren't followed, in the preview or the editor",
+                        blocked.Count == 2 && blocked.All(p => p.StartsWith(@"\\localhost\", StringComparison.OrdinalIgnoreCase)) && window.Documents.Count() == tabsBefore && shareProbes.Count == 0,
+                        string.Join(" | ", blocked));
+                }
+                else
+                {
+                    Check("hostile document preview initializes", false);
+                }
+                PreviewHost.ProbedPaths = null;
+                await window.CloseDocumentAsync(hostile);
+            }),
+            ("dirty tracking and settings", async () =>
             {
-                App.Settings.AutoSave = false;
-            }
+                if (doc is null || previewDoc is null)
+                {
+                    Skip("dirty tracking and settings", "an earlier part opened no document");
+                    return;
+                }
+                // 4. Dirty tracking and settings persistence.
+                previewDoc.TextEditor.AddLine(0, "changed");
+                Check("edit marks document dirty", await WaitUntil(() => previewDoc.IsDirty, TimeSpan.FromSeconds(3)));
+                previewDoc.TextEditor.Undo();
+                var clean = await WaitUntil(() => !previewDoc.IsDirty, TimeSpan.FromSeconds(3));
+                Check("undo back to saved text clears dirty", clean, Escape(previewDoc.GetText()[..Math.Min(40, previewDoc.GetText().Length)]));
+                // A file changed on disk reloads, even in a tab that isn't selected.
+                window.ActiveDocument?.FocusEditor();
+                Check("first document is in a background tab", !ReferenceEquals(window.ActiveDocument, doc));
+                await File.WriteAllTextAsync(crlfPath, "# Changed on disk\r\n");
+                var reloaded = await WaitUntil(() => doc.GetText().Contains("Changed on disk"), TimeSpan.FromSeconds(5));
+                Check("background tab reloads file changed on disk", reloaded, Escape(doc.GetText()));
 
-            // Files opened one after another (as from the command line or a multiple selection) each
-            // get selected in turn; only the one left selected creates a preview.
-            var burst = new List<DocumentView>();
-            foreach (var n in new[] { 1, 2, 3 })
+                App.SaveSettings();
+                Check("recent files recorded", App.Settings.RecentFiles.Contains(markdownPath, StringComparer.OrdinalIgnoreCase));
+            }),
+            ("saving", async () =>
             {
-                var burstPath = Path.Combine(folder, $"burst{n}.md");
-                await File.WriteAllTextAsync(burstPath, $"# Burst {n}\n");
-                burst.Add((await window.OpenFileAsync(burstPath))!);
-            }
-            var lastReady = await WaitUntil(() => burst[^1].Preview.IsReady, TimeSpan.FromSeconds(20));
-            await Task.Delay(1500);
-            Check("files opened in a row: only the selected tab creates a preview", lastReady && burst.Count(b => b.Preview.IsReady) == 1,
-                string.Join(" ", burst.Select(b => $"{b.DisplayName}={b.Preview.IsReady}")));
-            foreach (var b in burst) await window.CloseDocumentAsync(b);
+                // Saving a file another program holds open fails without damaging it or leaving a temporary file.
+                var lockedPath = Path.Combine(folder, "locked.md");
+                await File.WriteAllTextAsync(lockedPath, "# Locked\n");
+                var lockedDoc = (await window.OpenFileAsync(lockedPath))!;
+                lockedDoc.TextEditor.AddLine(0, "edit");
+                await WaitUntil(() => lockedDoc.IsDirty, TimeSpan.FromSeconds(3));
+                bool lockedSaved;
+                using (new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    lockedSaved = await window.SaveAsync(lockedDoc);
+                }
+                await QuietPeriod(TimeSpan.FromSeconds(1.2)); // For a changed-on-disk bar, which mustn't come.
+                var lockedText = await File.ReadAllTextAsync(lockedPath);
+                Check("save to a locked file fails and leaves it as it was", !lockedSaved && lockedText == "# Locked\n" && lockedDoc.IsDirty, Escape(lockedText));
+                var leftovers = Directory.GetFiles(folder, "~*");
+                Check("failed save leaves no temporary file or changed-on-disk bar", leftovers.Length == 0 && !lockedDoc.HasDiskConflict,
+                    string.Join(" ", leftovers.Select(Path.GetFileName)) + $" bar={lockedDoc.HasDiskConflict}");
+                await window.CloseDocumentAsync(lockedDoc);
 
-            // Saving never loses characters, and files, documents, and dialogs that once crashed the app don't.
-            await CheckRecoveryAsync(window, folder, Check, screenshots);
-
-            // Saving never overwrites another program's changes or a deleted file unasked, and auto-save says when it fails.
-            await CheckSaveSafetyAsync(window, folder, Check);
-
-            // The files open at closing open again at the next start; one that is gone is offered from its copy.
-            await CheckSessionAsync(window, folder, Check);
-
-            // The preview replaces only the blocks an edit changed, and ends up the same as a full render.
-            await CheckIncrementalPreviewAsync(window, folder, Check);
-
-            // A preview is released when its tab closes, and comes back when its browser process ends.
-            await CheckPreviewLifetimeAsync(window, folder, Check, screenshots);
-
-            // A markdowny started while this one runs hands its files over and exits.
-            await CheckSingleInstanceAsync(window, folder, Check);
-
-            // 5. Timings with a large document: logged for comparison between builds, not checked.
-            await MeasureLargeDocumentAsync(window, folder, log, Check);
-
-            // 6. Pictures of dialogs that need a person to look at them, when asked for.
-            if (screenshots is not null) await SaveDialogPicturesAsync(window, folder, screenshots, Check);
-
-            // 7. Nothing failed along the way but the preview processes ended on purpose; and an event
-            // handler that fails is reported, not fatal.
-            var logged = File.Exists(ErrorLog.FilePath) ? await File.ReadAllTextAsync(ErrorLog.FilePath) : "";
-            var unexpected = logged.Split("\r\n\r\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(entry => !entry.EndsWith(" process ended.", StringComparison.Ordinal)).ToList();
-            Check("no event handler or preview update failed", SafeAsync.FailureCount == 0 && unexpected.Count == 0, string.Join(" | ", unexpected));
-            Exception? reported = null;
-            void OnFailed(object? sender, Exception ex) => reported = ex;
-            SafeAsync.Failed += OnFailed;
-            SafeAsync.Run(async () =>
+                // Two saves at once (a manual save during an auto-save) run one after the other.
+                var overlapPath = Path.Combine(folder, "overlap.md");
+                await File.WriteAllTextAsync(overlapPath, "# Overlap\n");
+                var overlapDoc = (await window.OpenFileAsync(overlapPath))!;
+                overlapDoc.TextEditor.AddLine(0, "both");
+                await WaitUntil(() => overlapDoc.IsDirty, TimeSpan.FromSeconds(3));
+                var bothSaved = await Task.WhenAll(window.SaveAsync(overlapDoc), window.SaveAsync(overlapDoc));
+                await QuietPeriod(TimeSpan.FromSeconds(1.2)); // For a changed-on-disk bar, which mustn't come.
+                var overlapText = await File.ReadAllTextAsync(overlapPath);
+                Check("two saves at once both succeed without a changed-on-disk bar",
+                    bothSaved.All(ok => ok) && overlapText == "both\n# Overlap\n" && !overlapDoc.IsDirty && !overlapDoc.HasDiskConflict && Directory.GetFiles(folder, "~*").Length == 0,
+                    $"{Escape(overlapText)} dirty={overlapDoc.IsDirty} bar={overlapDoc.HasDiskConflict}");
+                await window.CloseDocumentAsync(overlapDoc);
+            }),
+            ("auto-save", async () =>
             {
-                await Task.Yield();
-                throw new InvalidOperationException("self-test failure");
-            });
-            await WaitUntil(() => reported is not null, TimeSpan.FromSeconds(5));
-            SafeAsync.Failed -= OnFailed;
-            Check("a failing event handler is logged and reported, and the app keeps running",
-                reported?.Message == "self-test failure" && SafeAsync.FailureCount == 1 && (await File.ReadAllTextAsync(ErrorLog.FilePath)).Contains("self-test failure"));
+                // Auto-save writes after a pause in typing, but never over changes another program made.
+                var autoPath = Path.Combine(folder, "auto.md");
+                await File.WriteAllTextAsync(autoPath, "# Auto\n");
+                App.Settings.AutoSave = true;
+                try
+                {
+                    var autoDoc = (await window.OpenFileAsync(autoPath))!;
+                    autoDoc.TextEditor.AddLine(0, "typed");
+                    var autoSaved = await WaitUntil(() => !autoDoc.IsDirty, TimeSpan.FromSeconds(6));
+                    var autoText = await File.ReadAllTextAsync(autoPath);
+                    Check("auto-save saves after a pause", autoSaved && autoText.StartsWith("typed"), Escape(autoText));
+
+                    var autoSaves = autoDoc.AutoSavesFinished;
+                    autoDoc.TextEditor.AddLine(0, "mine");
+                    await File.WriteAllTextAsync(autoPath, "# Theirs\n");
+                    var barShown = await WaitUntil(() => autoDoc.HasDiskConflict, TimeSpan.FromSeconds(3));
+                    await WaitUntil(() => autoDoc.AutoSavesFinished > autoSaves, TimeSpan.FromSeconds(10)); // The auto-save after the pause.
+                    autoText = await File.ReadAllTextAsync(autoPath);
+                    Check("auto-save doesn't overwrite a file changed on disk", barShown && autoText == "# Theirs\n" && autoDoc.IsDirty,
+                        $"{Escape(autoText)} dirty={autoDoc.IsDirty} bar={barShown}");
+
+                    // Closing the bar keeps the user's version: auto-save goes on, and the bar stays closed.
+                    await autoDoc.KeepMyVersionAsync();
+                    autoDoc.TextEditor.AddLine(0, "kept");
+                    var keptSaved = await WaitUntil(() => !autoDoc.IsDirty, TimeSpan.FromSeconds(6));
+                    await QuietPeriod(TimeSpan.FromSeconds(1)); // For a changed-on-disk bar, which mustn't come.
+                    autoText = await File.ReadAllTextAsync(autoPath);
+                    Check("after keeping my version, auto-save writes it", keptSaved && autoText.StartsWith("kept\nmine\n") && !autoDoc.HasDiskConflict,
+                        $"{Escape(autoText)} bar={autoDoc.HasDiskConflict}");
+
+                    // Auto-save checks the disk itself, in case it comes before the watcher reacts.
+                    autoSaves = autoDoc.AutoSavesFinished;
+                    autoDoc.TextEditor.AddLine(0, "again");
+                    await File.WriteAllTextAsync(autoPath, "# Theirs again\n");
+                    Check("auto-save sees a change on disk before writing", !await autoDoc.DiskMatchesSavedAsync());
+                    await WaitUntil(() => autoDoc.AutoSavesFinished > autoSaves, TimeSpan.FromSeconds(10));
+                    autoText = await File.ReadAllTextAsync(autoPath);
+                    Check("and leaves that change alone", autoText == "# Theirs again\n", Escape(autoText));
+                    await window.CloseDocumentAsync(autoDoc);
+                }
+                finally
+                {
+                    App.Settings.AutoSave = false;
+                }
+            }),
+            ("files opened in a row", async () =>
+            {
+                // Files opened one after another (as from the command line or a multiple selection) each
+                // get selected in turn; only the one left selected creates a preview.
+                var burst = new List<DocumentView>();
+                foreach (var n in new[] { 1, 2, 3 })
+                {
+                    var burstPath = Path.Combine(folder, $"burst{n}.md");
+                    await File.WriteAllTextAsync(burstPath, $"# Burst {n}\n");
+                    burst.Add((await window.OpenFileAsync(burstPath))!);
+                }
+                var lastReady = await WaitUntil(() => burst[^1].Preview.IsReady, TimeSpan.FromSeconds(20));
+                await QuietPeriod(TimeSpan.FromSeconds(1.5)); // For a preview in another tab, which mustn't start.
+                Check("files opened in a row: only the selected tab creates a preview", lastReady && burst.Count(b => b.Preview.IsReady) == 1,
+                    string.Join(" ", burst.Select(b => $"{b.DisplayName}={b.Preview.IsReady}")));
+                foreach (var b in burst) await window.CloseDocumentAsync(b);
+            }),
+                // Saving never loses characters, and files, documents, and dialogs that once crashed the app don't.
+            ("saving never loses characters, and what once crashed the app doesn't", () => CheckRecoveryAsync(window, folder, Check, screenshots)),
+                // Saving never overwrites another program's changes or a deleted file unasked, and auto-save says when it fails.
+            ("saving never overwrites changes unasked", () => CheckSaveSafetyAsync(window, folder, Check)),
+                // The files open at closing open again at the next start; one that is gone is offered from its copy.
+            ("the session and hot exit", () => CheckSessionAsync(window, folder, Check)),
+                // The preview replaces only the blocks an edit changed, and ends up the same as a full render.
+            ("incremental preview", () => CheckIncrementalPreviewAsync(window, folder, Check)),
+                // A preview is released when its tab closes, and comes back when its browser process ends.
+            ("preview lifetime", () => CheckPreviewLifetimeAsync(window, folder, Check, screenshots)),
+                // A markdowny started while this one runs hands its files over and exits.
+            ("single instance", () => CheckSingleInstanceAsync(window, folder, Check)),
+                // 5. Timings with a large document: logged for comparison between builds, not checked.
+            ("a large document", () => MeasureLargeDocumentAsync(window, folder, log, Check)),
+                // 6. Pictures of dialogs that need a person to look at them, when asked for.
+            ("pictures of dialogs", async () =>
+            {
+                if (screenshots is not null) await SaveDialogPicturesAsync(window, folder, screenshots, Check);
+            }),
+            ("the error log", async () =>
+            {
+                // 7. Nothing failed along the way but the preview processes ended on purpose; and an event
+                // handler that fails is reported, not fatal.
+                var logged = File.Exists(ErrorLog.FilePath) ? await File.ReadAllTextAsync(ErrorLog.FilePath) : "";
+                var unexpected = logged.Split("\r\n\r\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Where(entry => !entry.EndsWith(" process ended.", StringComparison.Ordinal)).ToList();
+                Check("no event handler or preview update failed", SafeAsync.FailureCount == 0 && unexpected.Count == 0, string.Join(" | ", unexpected));
+                Exception? reported = null;
+                void OnFailed(object? sender, Exception ex) => reported = ex;
+                SafeAsync.Failed += OnFailed;
+                SafeAsync.Run(async () =>
+                {
+                    await Task.Yield();
+                    throw new InvalidOperationException("self-test failure");
+                });
+                await WaitUntil(() => reported is not null, TimeSpan.FromSeconds(5));
+                SafeAsync.Failed -= OnFailed;
+                Check("a failing event handler is logged and reported, and the app keeps running",
+                    reported?.Message == "self-test failure" && SafeAsync.FailureCount == 1 && (await File.ReadAllTextAsync(ErrorLog.FilePath)).Contains("self-test failure"));
+            }),
+        };
+
+        try
+        {
+            foreach (var (name, run) in parts)
+            {
+                if (!await RunPartAsync(window, name, run, Check)) break;
+            }
         }
         catch (Exception ex)
         {
@@ -610,6 +664,63 @@ public static class SelfTest
         }
 
         return Finish(log, logPath, failures);
+    }
+
+    /// <summary>The longest a part may take; one that takes longer is stuck, and ends the run.</summary>
+    private static readonly TimeSpan PartLimit = TimeSpan.FromMinutes(4);
+
+    /// <summary>
+    /// Runs one part of the self-test. An exception fails it (logged with the part's name), and what
+    /// the part left open is closed so the next part starts as usual. Returns false if the part didn't
+    /// finish within <see cref="PartLimit"/>: it may still be using the window, so the run stops there.
+    /// </summary>
+    private static async Task<bool> RunPartAsync(MainWindow window, string name, Func<Task> run, Action<string, bool, string> check)
+    {
+        var before = window.Documents.ToHashSet();
+        Task running;
+        try
+        {
+            running = run();
+        }
+        catch (Exception ex)
+        {
+            running = Task.FromException(ex);
+        }
+        if (await Task.WhenAny(running, Task.Delay(PartLimit)) != running)
+        {
+            check($"{name}: finishes within {PartLimit.TotalMinutes:0} minutes", false, "stopped here; later parts didn't run");
+            return false;
+        }
+        if (running.IsCompletedSuccessfully) return true;
+        check($"{name}: unexpected exception", false, running.Exception?.InnerException?.ToString() ?? "canceled");
+        try
+        {
+            await RecoverAsync(window, before);
+        }
+        catch (Exception ex)
+        {
+            check($"{name}: cleaning up after it", false, ex.ToString());
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Puts back what a part that failed may have left changed: an open dialog, dialogs shown, the
+    /// settings parts turn on or off for a while, and the tabs it opened (closed without saving).
+    /// </summary>
+    private static async Task RecoverAsync(MainWindow window, HashSet<DocumentView> keep)
+    {
+        if (window.Content.XamlRoot is { } root) OpenDialog(root)?.Hide();
+        window.SuppressDialogs = true;
+        App.Settings.AutoSave = false;
+        App.Settings.ReopenFiles = true;
+        App.Settings.LoadRemoteImages = true;
+        PreviewHost.ProbedPaths = null;
+        window.ApplySettingsToAll();
+        foreach (var view in window.Documents.Where(d => !keep.Contains(d)).ToList())
+        {
+            await window.CloseDocumentAsync(view);
+        }
     }
 
     private static int Finish(StringBuilder log, string logPath, int failures)
@@ -646,7 +757,7 @@ public static class SelfTest
         await File.WriteAllBytesAsync(ansiPath, ansiBytes);
         var ansiDoc = (await window.OpenFileAsync(ansiPath))!;
         ansiDoc.TextEditor.AddLine(1, "arrow →");
-        await Task.Delay(100);
+        await WaitUntil(() => ansiDoc.IsDirty, TimeSpan.FromSeconds(3));
         var saved = await window.SaveAsync(ansiDoc);
         var autoSaved = await window.SaveAsync(ansiDoc, quiet: true);
         var onDisk = await File.ReadAllBytesAsync(ansiPath);
@@ -661,15 +772,17 @@ public static class SelfTest
         {
             // How the status bar looks with the problem shown, at the usual width and at the narrowest.
             Directory.CreateDirectory(screenshots);
-            var statusBar = (UIElement)content.FindName("StatusBar");
-            await Task.Delay(300);
+            var statusBar = (FrameworkElement)content.FindName("StatusBar");
+            await RenderedAsync(statusBar);
             await SavePictureAsync(statusBar, Path.Combine(screenshots, "status-not-auto-saved.png"));
             var size = window.AppWindow.Size;
+            var width = statusBar.ActualWidth;
             window.AppWindow.Resize(new Windows.Graphics.SizeInt32(480, size.Height));
-            await Task.Delay(800);
+            await WaitUntil(() => statusBar.ActualWidth < width, TimeSpan.FromSeconds(5));
+            await RenderedAsync(statusBar);
             await SavePictureAsync(statusBar, Path.Combine(screenshots, "status-not-auto-saved-narrow.png"));
             window.AppWindow.Resize(size);
-            await Task.Delay(500);
+            await WaitUntil(() => statusBar.ActualWidth >= width, TimeSpan.FromSeconds(5));
         }
         ansiDoc.ConvertToUtf8();
         var converted = await window.SaveAsync(ansiDoc);
@@ -870,18 +983,18 @@ public static class SelfTest
         await File.WriteAllTextAsync(tempPath, "# Renamed over\n");
         File.Move(tempPath, theirsPath, overwrite: true);
         var renameReloaded = await WaitUntil(() => doc.GetText().StartsWith("# Renamed over", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
-        await Task.Delay(1000);
+        await QuietPeriod(TimeSpan.FromSeconds(1)); // For a changed-on-disk bar, which mustn't come.
         check("a clean tab reloads a file renamed over it, without a bar", renameReloaded && !doc.HasDiskConflict, $"{Escape(doc.GetText())} bar={doc.HasDiskConflict}");
         File.Delete(theirsPath);
         await File.WriteAllTextAsync(theirsPath, "# Written again\n");
         var rewriteReloaded = await WaitUntil(() => doc.GetText().StartsWith("# Written again", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
-        await Task.Delay(1000);
+        await QuietPeriod(TimeSpan.FromSeconds(1)); // For a changed-on-disk bar, which mustn't come.
         check("a clean tab reloads a file deleted and written again, without a bar", rewriteReloaded && !doc.HasDiskConflict, $"{Escape(doc.GetText())} bar={doc.HasDiskConflict}");
         doc.TextEditor.AddLine(0, "mine");
         await File.WriteAllTextAsync(tempPath, "# Theirs, renamed over\n");
         File.Move(tempPath, theirsPath, overwrite: true);
         var changedShown = await WaitUntil(() => doc.HasDiskConflict, TimeSpan.FromSeconds(5));
-        await Task.Delay(1000);
+        await QuietPeriod(TimeSpan.FromSeconds(1)); // For a later look at the file, which mustn't call it deleted.
         check("a dirty tab says a file renamed over it changed, not that it was deleted",
             changedShown && doc.HasDiskConflict && !doc.ChangedOnDiskMessage.Contains("deleted", StringComparison.Ordinal),
             $"bar={doc.HasDiskConflict} {doc.ChangedOnDiskMessage}");
@@ -1363,7 +1476,7 @@ public static class SelfTest
             foreach (var path in many) await File.WriteAllTextAsync(path, "# Many\n");
             var codes = await Task.WhenAll(many.Append(many[0]).Select(path => RunMarkdownyAsync(name, folder, path)));
             var allOnce = await WaitUntil(() => many.All(path => TabsFor(path) == 1), TimeSpan.FromSeconds(10));
-            await Task.Delay(500);
+            await QuietPeriod(TimeSpan.FromMilliseconds(500)); // For a second tab of a file, which mustn't open.
             check("six markdowny processes at once: each file opens once, and they all exit",
                 codes.All(c => c == 0) && allOnce && many.All(path => TabsFor(path) == 1),
                 $"exits {string.Join(",", codes)}; tabs {string.Join(",", many.Select(TabsFor))}");
@@ -1372,7 +1485,7 @@ public static class SelfTest
             // window, and takes over once this one lets go.
             instance.Accept(window.DispatcherQueue, _ => false);
             var waiting = RunMarkdownyAsync(name, folder, one);
-            await Task.Delay(2000);
+            await QuietPeriod(TimeSpan.FromSeconds(2)); // For that markdowny to exit, which it mustn't yet.
             var stillWaiting = !waiting.IsCompleted;
             instance.Stop();
             code = await waiting;
@@ -1463,7 +1576,9 @@ public static class SelfTest
         var sideCore = side.Preview.Core!;
         System.Diagnostics.Process.GetProcessById((int)frontCore.BrowserProcessId).Kill();
         check("preview comes back after its browser process ends", await ComesBack(front, frontCore), front.Preview.Message ?? "");
-        await Task.Delay(1000);
+        // The background tab lets its page go, and doesn't start a new one until it is selected.
+        await WaitUntil(() => side.Preview.Core is null, TimeSpan.FromSeconds(5));
+        await QuietPeriod(TimeSpan.FromSeconds(1));
         var sideWaited = side.Preview.Core is null;
         await window.OpenFileAsync(side.FilePath!);
         check("a background tab's preview comes back when it is selected", sideWaited && await ComesBack(side, sideCore),
@@ -1473,8 +1588,7 @@ public static class SelfTest
         await window.OpenFileAsync(front.FilePath!);
         frontCore = front.Preview.Core!;
         _ = frontCore.CallDevToolsProtocolMethodAsync("Page.crash", "{}");
-        var stopped = await WaitUntil(() => front.Preview.Message is not null, TimeSpan.FromSeconds(10));
-        await Task.Delay(1000);
+        var stopped = await WaitUntil(() => front.Preview.Message is not null && front.Preview.Core is null, TimeSpan.FromSeconds(10));
         check("a preview that keeps failing stops and says why", stopped && front.Preview.Core is null, front.Preview.Message ?? "no message");
         if (screenshots is not null)
         {
@@ -1482,7 +1596,7 @@ public static class SelfTest
             await SavePictureAsync(front, Path.Combine(screenshots, "preview-stopped.png"));
         }
         front.TextEditor.AddLine(0, "edited");
-        await Task.Delay(1000);
+        await QuietPeriod(TimeSpan.FromSeconds(1)); // For the preview to start by itself, which it mustn't.
         check("and doesn't start again by itself", front.Preview.Core is null && front.Preview.Message is not null, "");
         front.TextEditor.Undo();
         front.Preview.Reload();
@@ -1589,7 +1703,7 @@ public static class SelfTest
         var launchesBefore = ExternalLinks.RequestCount;
         Insert(Find("## B"), "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid/\">", "", "<base href=\"https://example.invalid/\">", "");
         var sanitized = await MatchesFullRender(view.GetText());
-        await Task.Delay(1000);
+        await QuietPeriod(TimeSpan.FromSeconds(1)); // For the refresh, which mustn't open anything.
         var hostile = await view.Preview.EvaluateAsync("document.querySelectorAll('#content meta, #content base').length + '/' + document.baseURI");
         check("incremental preview: meta and base in an edit are removed and open nothing",
             sanitized && view.Preview.LastUpdate.StartsWith("partial", StringComparison.Ordinal) && hostile.StartsWith("\"0/https://doc.markdowny/", StringComparison.Ordinal)
@@ -1600,7 +1714,9 @@ public static class SelfTest
         editor.AddLine(0, "![late](late.png)");
         editor.AddLine(1, "");
         await MatchesFullRender(view.GetText());
-        await Task.Delay(1000);
+        // The first try is over (and failed: there is no file yet) before the file is written.
+        await WaitUntilAsync(async () => await view.Preview.EvaluateAsync(
+            "(function(){var i=document.querySelector('#content img[src=\"late.png\"]');return !!(i && i.complete);})()") == "true", TimeSpan.FromSeconds(5));
         await File.WriteAllBytesAsync(Path.Combine(folder, "late.png"), Convert.FromBase64String(OnePixelPng));
         editor.AddLine(editor.NumberOfLines - 1, "a new last paragraph");
         var lateLoaded = await WaitUntilAsync(async () => await view.Preview.EvaluateAsync(
@@ -1639,7 +1755,7 @@ public static class SelfTest
             var shown = await WaitUntil(() => OpenDialog() is not null, TimeSpan.FromSeconds(5));
             if (shown)
             {
-                await Task.Delay(600); // The opening animation.
+                await Task.Delay(DialogAnimation);
                 await SavePictureAsync(OpenDialog()!, Path.Combine(target, "open-binary-prompt.png"));
                 OpenDialog()!.Hide();
             }
@@ -1654,12 +1770,13 @@ public static class SelfTest
         // The settings dialog, at the top and scrolled to the web images switch.
         var settings = new SettingsDialog(App.Settings) { XamlRoot = root, RequestedTheme = ((FrameworkElement)window.Content).RequestedTheme };
         var showing = settings.ShowAsync();
-        await Task.Delay(800);
+        await WaitUntil(() => settings.IsLoaded && settings.ActualHeight > 0, TimeSpan.FromSeconds(5));
+        await Task.Delay(DialogAnimation);
         await SavePictureAsync(settings, Path.Combine(target, "settings-top.png"));
         if (settings.FindName("RemoteImagesSwitch") is FrameworkElement remote)
         {
             remote.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
-            await Task.Delay(500);
+            await RenderedAsync(settings);
             await SavePictureAsync(settings, Path.Combine(target, "settings-web-images.png"));
         }
         settings.Hide();
@@ -1728,7 +1845,7 @@ public static class SelfTest
             (await view.Preview.EvaluateAsync($"!!document.getElementById('{lastHeadingId}')")) == "true", TimeSpan.FromSeconds(60));
         Perf("open to preview complete", shown ? $"{stopwatch.ElapsedMilliseconds} ms" : "timed out");
         if (!shown) return;
-        await Task.Delay(1500);
+        await Task.Delay(StallWindow);
         Perf("open: longest UI stall", $"{stall.Stop():0} ms");
         Perf("open: image requests", $"{PreviewHost.ResourceRequestCount - requestsBefore}");
         Perf("open: preview update sent", view.Preview.LastUpdate);
@@ -1751,7 +1868,7 @@ public static class SelfTest
         string At(long t) => $"{System.Diagnostics.Stopwatch.GetElapsedTime(editAt, t).TotalMilliseconds:0} ms";
         Perf("edit: stages after the edit", $"analysis starts {At(view.AnalysisStartedAt)}, Markdown rendered {At(view.AnalysisWorkerDoneAt)}, " +
             $"script built {At(view.Preview.ScriptBuiltAt)}, page updated {At(view.Preview.RenderDoneAt)}");
-        await Task.Delay(1500);
+        await Task.Delay(StallWindow);
         var longest = stall.Stop();
         Perf("edit: longest UI stall", $"{longest:0} ms, from {System.Diagnostics.Stopwatch.GetElapsedTime(editAt, stall.LongestEndedAt).TotalMilliseconds - longest:0} ms after the edit");
         Perf("edit: analysis time on the UI thread", $"{view.LastAnalysisUiTime.TotalMilliseconds:0} ms");
@@ -1787,7 +1904,7 @@ public static class SelfTest
         {
             Perf("typing: stages after the edit", $"analysis starts {At(view.AnalysisStartedAt)}, Markdown rendered {At(view.AnalysisWorkerDoneAt)}, " +
                 $"script built {At(view.Preview.ScriptBuiltAt)}, page updated {At(view.Preview.RenderDoneAt)}");
-            await Task.Delay(1000);
+            await Task.Delay(StallWindow);
             longest = stall.Stop();
             Perf("typing: longest UI stall", $"{longest:0} ms");
             Perf("typing: Markdown parse, render", $"{view.LastMarkdownTimes.Parse.TotalMilliseconds:0} ms, {view.LastMarkdownTimes.Render.TotalMilliseconds:0} ms");
@@ -1809,11 +1926,12 @@ public static class SelfTest
             $"shown={newest} cancelled={view.CancelledAnalysisCount - cancelledBefore}");
 
         // Previews created for tabs, with the preview on: hidden tabs need none.
-        window.NewDocument();
-        await Task.Delay(300);
-        await window.OpenFileAsync(Path.Combine(folder, "other.md"));
+        var untitled = window.NewDocument();
+        await WaitUntil(() => untitled.IsLoaded, TimeSpan.FromSeconds(5));
+        var other = await window.OpenFileAsync(Path.Combine(folder, "other.md"));
         window.ApplySettingsToAll();
-        await Task.Delay(2000);
+        await WaitUntil(() => other?.Preview.IsReady == true, TimeSpan.FromSeconds(20));
+        await QuietPeriod(TimeSpan.FromSeconds(1)); // For previews in other tabs, which needn't start.
         var documents = window.Documents.ToList();
         Perf("tabs with an initialized preview", $"{documents.Count(d => d.Preview.IsReady)} of {documents.Count}");
 
@@ -1877,6 +1995,42 @@ public static class SelfTest
         var spans = rule.GetHighlights(lines, string.Join("\n", lines), "\n");
         var first = spans.FirstOrDefault(s => s.Start == 0);
         return (top, spans.Count == 0 ? null : MarkdownHighlightRule.KindOf(first.ColorLight));
+    }
+
+    /// <summary>
+    /// How long the large-document timings go on measuring UI stalls after the preview has updated, to
+    /// catch work that follows it (garbage collection, the page's layout). A measurement, not a wait.
+    /// </summary>
+    private static readonly TimeSpan StallWindow = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>How long a ContentDialog's opening animation takes, for its picture.</summary>
+    private static readonly TimeSpan DialogAnimation = TimeSpan.FromMilliseconds(600);
+
+    /// <summary>
+    /// Gives something that mustn't happen (a second run of a shortcut, a launch, a bar) time to
+    /// happen. Unlike a wait for something that must happen, which uses <see cref="WaitUntil"/>, a
+    /// slow machine can only make such a check pass when it shouldn't; it never makes it fail.
+    /// </summary>
+    private static Task QuietPeriod(TimeSpan time) => Task.Delay(time);
+
+    /// <summary>Lays out <paramref name="element"/> and waits for the next two frames, so a picture of it shows the change.</summary>
+    private static async Task RenderedAsync(UIElement element)
+    {
+        element.UpdateLayout();
+        for (var i = 0; i < 2; i++)
+        {
+            var frame = new TaskCompletionSource();
+            void OnRendering(object? sender, object e) => frame.TrySetResult();
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
+            try
+            {
+                await Task.WhenAny(frame.Task, Task.Delay(1000));
+            }
+            finally
+            {
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering;
+            }
+        }
     }
 
     private static Task<bool> WaitUntil(Func<bool> condition, TimeSpan timeout) =>
