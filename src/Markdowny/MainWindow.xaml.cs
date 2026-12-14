@@ -1092,6 +1092,32 @@ public sealed partial class MainWindow : Window
 
     private void Copy_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.Copy();
 
+    private void CopyAsHtml_Click(object sender, RoutedEventArgs e) => SafeAsync.Run(CopyAsHtmlAsync);
+
+    /// <summary>
+    /// Copies the selection, or the whole document, rendered as HTML: as formatted text for apps that
+    /// paste it (mail, word processors, web editors) and as HTML source for those that paste plain text.
+    /// </summary>
+    internal async Task CopyAsHtmlAsync()
+    {
+        if (ActiveDocument is not { } view) return;
+        try
+        {
+            var clip = await view.BuildClipboardHtmlAsync();
+            var package = new DataPackage();
+            package.SetHtmlFormat(clip.ClipboardFormat);
+            package.SetText(clip.Fragment);
+            Clipboard.SetContent(package);
+            // Keeps it on the clipboard after markdowny closes.
+            Clipboard.Flush();
+        }
+        catch (Exception ex) when (ex is MarkdownTooDeepException or System.Runtime.InteropServices.COMException)
+        {
+            // The clipboard is busy when another app has it open.
+            await ShowMessageAsync("Couldn't copy", ex is MarkdownTooDeepException ? ex.Message : "Another app is using the clipboard. Try again.");
+        }
+    }
+
     private void Paste_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.Paste();
 
     private void SelectAll_Click(object sender, RoutedEventArgs e) => ActiveDocument?.TextEditor.SelectAll();

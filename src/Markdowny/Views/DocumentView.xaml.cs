@@ -437,6 +437,15 @@ public sealed partial class DocumentView : UserControl
         return Task.Run(() => MarkdownRenderer.BuildPage(MarkdownRenderer.ToExportHtml(text), title, css, forExport: true, language: DocumentLanguage.For(text)));
     }
 
+    /// <summary>The selection, or the whole document if nothing is selected, as HTML for the clipboard, rendered on a worker thread.</summary>
+    public Task<HtmlClip> BuildClipboardHtmlAsync()
+    {
+        var text = Editor.GetText();
+        var selected = Editor.SelectedText;
+        var path = FilePath;
+        return Task.Run(() => ClipboardHtml.Create(text, selected, path));
+    }
+
     private void StartWatching()
     {
         StopWatching();

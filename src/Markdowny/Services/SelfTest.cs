@@ -238,6 +238,26 @@ public static class SelfTest
                 Check("replace all joins lines", editor.GetText() == "One # text   ## Two last" && view.FindStatusText == "Replaced 3 matches", $"{Escape(editor.GetText())} {view.FindStatusText}");
                 view.SetFind(string.Empty);
             }),
+            ("copy as HTML", async () =>
+            {
+                var view = window.NewDocument();
+                await WaitUntil(() => view.IsLoaded, TimeSpan.FromSeconds(5));
+                var editor = view.TextEditor;
+                const string Line = "See [the site][site], *café* \U0001F642.";
+                editor.LoadText($"# Title\n\n{Line}\n\n[site]: https://example.com\n");
+                editor.LineEnding = LineEnding.LF;
+                const string Paragraph = "<p>See <a href=\"https://example.com\">the site</a>, <em>café</em> \U0001F642.</p>\n";
+                await window.CopyAsHtmlAsync();
+                var (html, text) = await ReadClipboardHtmlAsync();
+                var whole = "<h1 id=\"title\">Title</h1>\n" + Paragraph;
+                Check("copy as HTML: the whole document, formatted and as source", html == whole && text == whole, $"{Escape(html ?? "no HTML")} :: {Escape(text ?? "no text")}");
+                // A selection keeps its reference link, defined elsewhere in the document.
+                EditorAdapter.Select(editor, new TextPos(2, 0), new TextPos(2, Line.Length));
+                await window.CopyAsHtmlAsync();
+                (html, text) = await ReadClipboardHtmlAsync();
+                Check("copy as HTML: only the selection, with its reference link", html == Paragraph && text == Paragraph, $"{Escape(html ?? "no HTML")} :: {Escape(text ?? "no text")}");
+                await window.CloseDocumentAsync(view);
+            }),
             ("highlighting", async () =>
             {
                 // Highlighting: scrolled into a long code block, its opening fence is out of view.
@@ -1982,6 +2002,17 @@ public static class SelfTest
             _stopped = true;
             return _longest;
         }
+    }
+
+    /// <summary>The fragment of the clipboard's HTML format and its text, line breaks as "\n"; null for a format it doesn't hold.</summary>
+    private static async Task<(string? Html, string? Text)> ReadClipboardHtmlAsync()
+    {
+        var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+        var html = content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Html)
+            ? Windows.ApplicationModel.DataTransfer.HtmlFormatHelper.GetStaticFragment(await content.GetHtmlFormatAsync())
+            : null;
+        var text = content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text) ? await content.GetTextAsync() : null;
+        return (html?.Replace("\r\n", "\n"), text?.Replace("\r\n", "\n"));
     }
 
     private static string Escape(string text) => text.Replace("\r", "\\r").Replace("\n", "\\n");

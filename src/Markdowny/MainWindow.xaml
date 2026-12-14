@@ -58,6 +58,7 @@
                 <MenuFlyoutSeparator />
                 <MenuFlyoutItem Click="Cut_Click" KeyboardAcceleratorTextOverride="Ctrl+X" AccessKey="T" Text="Cut" />
                 <MenuFlyoutItem Click="Copy_Click" KeyboardAcceleratorTextOverride="Ctrl+C" AccessKey="C" Text="Copy" />
+                <MenuFlyoutItem Click="CopyAsHtml_Click" AccessKey="H" Text="Copy as HTML" />
                 <MenuFlyoutItem Click="Paste_Click" KeyboardAcceleratorTextOverride="Ctrl+V" AccessKey="P" Text="Paste" />
                 <MenuFlyoutItem Click="SelectAll_Click" KeyboardAcceleratorTextOverride="Ctrl+A" AccessKey="A" Text="Select all" />
                 <MenuFlyoutSeparator />
