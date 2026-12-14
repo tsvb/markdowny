@@ -65,6 +65,16 @@ Download the zip for your PC (x64 or ARM64) from the
 [Releases](../../releases) page, extract it anywhere, and run `Markdowny.exe`.
 Nothing else needs to be installed: the app carries its own .NET and Windows App SDK runtime.
 
+Once markdowny is in the Windows Package Manager, it can also be installed and kept up to date from
+a terminal:
+
+```powershell
+winget install tsvb.markdowny
+```
+
+winget adds the app's folder to your PATH, so `markdowny` (or `markdowny notes.md`) starts it.
+Upgrading or uninstalling leaves your settings and open tabs alone.
+
 Requirements: Windows 10 version 2004 (build 19041) or later, or Windows 11. The preview uses the
 Microsoft Edge WebView2 Runtime, which is part of Windows 11 and installed on almost all
 Windows 10 PCs; if it's missing, the editor still works and the preview shows a link to

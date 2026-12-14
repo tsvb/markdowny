@@ -17,3 +17,11 @@ updates:
     groups:
       nuget:
         patterns: ['*']
+  # The packages that validate the winget manifests (see docs/winget.md).
+  - package-ecosystem: pip
+    directory: /.github/winget
+    schedule:
+      interval: weekly
+    groups:
+      pip:
+        patterns: ['*']

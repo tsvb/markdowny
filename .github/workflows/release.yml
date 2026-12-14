@@ -173,7 +173,7 @@ jobs:
 
   # A dry run also downloads the zips and computes checksums, so these steps are tested before a tag.
   release:
-    needs: package
+    needs: [publish, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -190,6 +190,30 @@ jobs:
           sha256sum markdowny-*.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      # The manifests for winget-pkgs (see docs/winget.md): written from these zips, checked against
+      # the winget schemas, and attached to the release for submitting.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Winget manifests
+        env:
+          VERSION: ${{ needs.publish.outputs.version }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/winget-venv"
+          "$RUNNER_TEMP/winget-venv/bin/pip" install --quiet -r source/.github/winget/requirements.txt
+          python3 source/.github/scripts/winget_manifests.py write --version "$VERSION" --zips . --out winget --repo "$GITHUB_REPOSITORY"
+          "$RUNNER_TEMP/winget-venv/bin/python" source/.github/scripts/winget_manifests.py check --dir winget
+          (cd winget && zip -qr "../winget-manifests-$VERSION.zip" manifests)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winget-manifests
+          path: winget/
+          if-no-files-found: error
+
       # A signed record, kept by GitHub apart from the release, that these zips came from this
       # workflow at this commit: `gh attestation verify <zip> --repo <owner>/<repo>` checks it.
       - name: Attest build provenance
@@ -202,4 +226,4 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" markdowny-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" markdowny-*.zip SHA256SUMS.txt winget-manifests-*.zip --repo "$GITHUB_REPOSITORY" --generate-notes
