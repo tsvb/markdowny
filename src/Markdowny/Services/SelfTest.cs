@@ -250,12 +250,12 @@ public static class SelfTest
                 await window.CopyAsHtmlAsync();
                 var (html, text) = await ReadClipboardHtmlAsync();
                 var whole = "<h1 id=\"title\">Title</h1>\n" + Paragraph;
-                Check("copy as HTML: the whole document, formatted and as source", html == whole && text == whole, $"{Escape(html ?? "no HTML")} :: {Escape(text ?? "no text")}");
+                Check("copy as HTML: the whole document, formatted and as source", SameHtml(html, whole) && text == whole, $"{Escape(html ?? "no HTML")} :: {Escape(text ?? "no text")}");
                 // A selection keeps its reference link, defined elsewhere in the document.
                 EditorAdapter.Select(editor, new TextPos(2, 0), new TextPos(2, Line.Length));
                 await window.CopyAsHtmlAsync();
                 (html, text) = await ReadClipboardHtmlAsync();
-                Check("copy as HTML: only the selection, with its reference link", html == Paragraph && text == Paragraph, $"{Escape(html ?? "no HTML")} :: {Escape(text ?? "no text")}");
+                Check("copy as HTML: only the selection, with its reference link", SameHtml(html, Paragraph) && text == Paragraph, $"{Escape(html ?? "no HTML")} :: {Escape(text ?? "no text")}");
                 await window.CloseDocumentAsync(view);
             }),
             ("highlighting", async () =>
@@ -2013,6 +2013,17 @@ public static class SelfTest
             : null;
         var text = content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text) ? await content.GetTextAsync() : null;
         return (html?.Replace("\r\n", "\n"), text?.Replace("\r\n", "\n"));
+    }
+
+    /// <summary>
+    /// Whether HTML read back from the clipboard is <paramref name="expected"/>. Windows writes the
+    /// fragment out again, with quotes left off some attribute values and characters outside the
+    /// Basic Multilingual Plane as entities, so both are compared with those differences removed.
+    /// </summary>
+    private static bool SameHtml(string? actual, string expected)
+    {
+        static string Normalize(string html) => System.Net.WebUtility.HtmlDecode(html).Replace("\"", "");
+        return actual is not null && Normalize(actual) == Normalize(expected);
     }
 
     private static string Escape(string text) => text.Replace("\r", "\\r").Replace("\n", "\\n");
