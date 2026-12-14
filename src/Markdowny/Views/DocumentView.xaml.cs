@@ -718,6 +718,12 @@ public sealed partial class DocumentView : UserControl
     /// </summary>
     public string? AutoSaveProblem { get; set; }
 
+    /// <summary>
+    /// How many auto-saves of this tab have finished, whether they saved or decided not to. Lets the
+    /// self-test wait for one instead of for a guess at how long the pause in typing is.
+    /// </summary>
+    internal int AutoSavesFinished { get; set; }
+
     // ---------- Settings ----------
 
     public void ApplySettings(AppSettings settings)
