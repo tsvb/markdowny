@@ -46,6 +46,9 @@ rendered preview are there when you want them.
   **Export as HTML**: scripts and frames in the document stay blocked in the exported page, and
   a document can't make it redirect, load other stylesheets, or load images from another computer's
   shared folders with Markdown image syntax.
+  **Copy as HTML** (Edit menu) copies the selection, or the whole document, rendered the same way:
+  it pastes as formatted text into mail, word processors and web editors, and as HTML source where
+  only plain text goes. A selection's reference links (`[text][label]`) keep working.
   The preview and exported page say what language the document is in, so screen readers read it
   with the right voice: the language Windows displays, or the one a document names in its front
   matter (`lang: fr`).
