@@ -14,6 +14,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  winget:
+    # The winget manifest script and schemas, on stand-in zips: the release workflow runs them on the real ones.
+    name: winget manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write and check manifests for stand-in zips
+        run: |
+          python3 -m venv "$RUNNER_TEMP/winget-venv"
+          "$RUNNER_TEMP/winget-venv/bin/pip" install --quiet -r .github/winget/requirements.txt
+          mkdir -p "$RUNNER_TEMP/zips/markdowny"
+          echo stand-in > "$RUNNER_TEMP/zips/markdowny/Markdowny.exe"
+          for arch in x64 arm64; do (cd "$RUNNER_TEMP/zips" && zip -q "markdowny-0.0.0-ci-win-$arch.zip" markdowny/Markdowny.exe); done
+          python3 .github/scripts/winget_manifests.py write --version 0.0.0-ci --zips "$RUNNER_TEMP/zips" --out "$RUNNER_TEMP/winget" --repo "$GITHUB_REPOSITORY"
+          "$RUNNER_TEMP/winget-venv/bin/python" .github/scripts/winget_manifests.py check --dir "$RUNNER_TEMP/winget"
+
   build:
     # Each platform builds, tests, and runs the UI self-test natively on its own CPU.
     name: build (${{ matrix.platform }})

@@ -51,3 +51,7 @@ Pushing a tag such as `v1.2.3` runs the Release workflow: it builds and self-tes
 signs markdowny's own files if signing is set up ([docs/signing.md](docs/signing.md)), and publishes
 the zips with their checksums and a build provenance attestation. **Actions > Release > Run workflow**
 does a dry run of the same steps without publishing.
+
+Each release also carries `winget-manifests-<version>.zip`, the manifests for the Windows Package
+Manager. Submitting them to winget-pkgs is a manual step after the release is published; see
+[docs/winget.md](docs/winget.md).
